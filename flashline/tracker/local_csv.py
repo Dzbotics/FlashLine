@@ -221,6 +221,35 @@ class LocalCsvTracker(Tracker):
             self._append(EVENTS_FILE, EVENT_COLUMNS, event)
             self.release(event.get("run_id", ""))
 
+    @staticmethod
+    def _matches(row: dict, robot_number: str, mac: str) -> bool:
+        number, mac = str(robot_number or "").strip(), str(mac or "").strip().upper()
+        if not number and not mac:
+            return False   # never match "everything"
+        return ((not number or str(row.get("robot_number", "")).strip() == number)
+                and (not mac or str(row.get("mac", "")).strip().upper() == mac))
+
+    def set_status(self, robot_number: str = "", mac: str = "", status: str = "") -> dict:
+        with self._lock:
+            header, rows = self._read(ROBOTS_FILE)
+            hit = [r for r in rows if self._matches(r, robot_number, mac)]
+            if not hit:
+                raise KeyError("No such robot")
+            for r in hit:
+                r["status"] = status
+            self._write(ROBOTS_FILE, self.columns(), rows)
+            return dict(hit[0])
+
+    def delete_robot(self, robot_number: str = "", mac: str = "") -> dict:
+        with self._lock:
+            header, rows = self._read(ROBOTS_FILE)
+            hit = [r for r in rows if self._matches(r, robot_number, mac)]
+            if not hit:
+                raise KeyError("No such robot")
+            keep = [r for r in rows if not self._matches(r, robot_number, mac)]
+            self._write(ROBOTS_FILE, self.columns(), keep)
+            return dict(hit[0])
+
     def append_event(self, event: dict) -> None:
         with self._lock:
             self._append(EVENTS_FILE, EVENT_COLUMNS, event)

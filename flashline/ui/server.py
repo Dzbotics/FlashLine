@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -84,6 +84,17 @@ class PinBody(BaseModel):
 
 class ActiveBody(BaseModel):
     active: bool
+
+
+class RobotRef(BaseModel):
+    """Which robot row to change. Give the number and the MAC (the MAC tells apart
+    rows that share a number); at least one is required."""
+    robot_number: str = ""
+    mac: str = ""
+
+
+class RetireBody(RobotRef):
+    retired: bool = True    # False = bring it back into service
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +154,12 @@ def create_app(station) -> FastAPI:
 
     def supervisor(user: Optional[dict] = Depends(session)) -> dict:
         if not user or user["role"] != "supervisor":
+            raise HTTPException(status_code=403, detail="Supervisor only")
+        return user
+
+    def supervisor_if_login(user: Optional[dict] = Depends(session)) -> Optional[dict]:
+        """Destructive actions: a supervisor when login is on; anyone at the station when it is off."""
+        if station.auth_required and (not user or user["role"] != "supervisor"):
             raise HTTPException(status_code=403, detail="Supervisor only")
         return user
 
@@ -266,6 +283,45 @@ def create_app(station) -> FastAPI:
             "reservations": tracker.list_reservations(),
             "target_version": target,
         }
+
+    # ---- edit the registry (retire / delete) -----------------------------------
+    def _change_robot(action: str, body: RobotRef, user: Optional[dict], fn):
+        """Shared guard + audit trail for registry edits.
+
+        Refused while a board is running (the run would write its row back at
+        RECORD). Flash history is kept; one audit event records who did what."""
+        if not (body.robot_number.strip() or body.mac.strip()):
+            raise HTTPException(status_code=400, detail="Say which robot (number or MAC)")
+        if station.busy:
+            raise HTTPException(status_code=409, detail="A board is being processed. Wait for it to finish (or press STOP).")
+        try:
+            row = fn()
+        except KeyError:
+            raise HTTPException(status_code=404, detail="No such robot")
+        who = user["operator"] if user else station.operator
+        station.tracker.append_event({
+            "run_id": f"admin-{int(time.time())}", "robot_number": row.get("robot_number", ""),
+            "mac": row.get("mac", ""), "from_version": row.get("firmware_version", ""),
+            "to_version": "", "result": action, "reason_code": "",
+            "operator": who, "station_id": (station.cfg or {}).get("station_id", ""),
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        })
+        station._log("warn", f"{who}: robot #{row.get('robot_number') or '?'} {action}")
+        station.bus.publish("tracker", {})
+        return {"ok": True, "robot_number": row.get("robot_number", "")}
+
+    @app.post("/api/robots/retire")
+    def api_robot_retire(body: RetireBody, user: Optional[dict] = Depends(session)):
+        """Mark a robot retired (never flashed again), or bring it back to active."""
+        status, action = ("retired", "retired") if body.retired else ("active", "reactivated")
+        return _change_robot(action, body, user,
+                             lambda: station.tracker.set_status(body.robot_number, body.mac, status))
+
+    @app.post("/api/robots/delete")
+    def api_robot_delete(body: RobotRef, user: Optional[dict] = Depends(supervisor_if_login)):
+        """Remove a robot from the registry. Its flash history stays in the event log."""
+        return _change_robot("deleted", body, user,
+                             lambda: station.tracker.delete_robot(body.robot_number, body.mac))
 
     @app.get("/api/events")
     def api_events(robot_number: Optional[int] = None, mac: Optional[str] = None):

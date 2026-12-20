@@ -478,7 +478,7 @@ async function openDrawer(robot) {
   // all of this robot's columns
   const kv = el("dl", { class: "kv" });
   for (const c of robotData.columns) kv.append(el("dt", {}, c.replace(/_/g, " ")), el("dd", {}, dash(robot[c])));
-  body.append(kv, el("h2", {}, "Flash history"));
+  body.append(kv, robotActions(robot), el("h2", {}, "Flash history"));
   show($("drawer"), true);
   show($("drawer-backdrop"), true);
 
@@ -502,6 +502,45 @@ async function openDrawer(robot) {
     clear(timeline);
     timeline.append(el("li", {}, el("span", { class: "muted" }, "Could not load history: " + e.message)));
   }
+}
+
+/** Retire / reactivate / delete buttons for the robot in the drawer. */
+function robotActions(robot) {
+  const ref = { robot_number: String(robot.robot_number ?? ""), mac: String(robot.mac ?? "") };
+  const label = robot.robot_number ? `robot #${robot.robot_number}` : `robot ${robot.mac || "(no number)"}`;
+  const isRetired = String(robot.status || "").toLowerCase() === "retired";
+  const msg = el("div", { class: "login-error hidden", role: "alert" });
+
+  async function run(path, payload, question) {
+    if (question && !window.confirm(question)) return;
+    try {
+      await post(path, payload);
+    } catch (e) {
+      msg.textContent = e.message;
+      show(msg, true);
+      return;
+    }
+    closeDrawer();
+    loadRobots();
+  }
+
+  const box = el("div", { class: "robot-actions" },
+    el("button", { class: "btn small", type: "button",
+      onclick: () => isRetired
+        ? run("/api/robots/retire", { ...ref, retired: false }, `Bring ${label} back into service?`)
+        : run("/api/robots/retire", { ...ref, retired: true },
+              `Retire ${label}? It stays in the list but will never be flashed again.`) },
+      isRetired ? "Reactivate" : "Mark retired"));
+  // Deleting is supervisor-only when login is on (the server enforces this too).
+  const canDelete = !authState || !authState.required || authState.role === "supervisor";
+  if (canDelete) {
+    box.append(el("button", { class: "btn small danger", type: "button",
+      onclick: () => run("/api/robots/delete", ref,
+        `Delete ${label} from the registry? Its flash history is kept, but the robot will be treated as a new unit if plugged in again. This cannot be undone.`) },
+      "Delete"));
+  }
+  box.append(msg);
+  return box;
 }
 
 function closeDrawer() {

@@ -372,3 +372,7 @@ table.plain td.num, table.plain th.num { text-align: right; font-family: var(--m
 .team-form { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .team-form input { background: var(--ink); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 7px 10px; font: inherit; }
 a.btn { text-decoration: none; display: inline-block; align-self: end; }
+
+/* Retire / delete buttons in the robot drawer */
+.robot-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 22px; }
+.robot-actions .login-error { flex-basis: 100%; margin: 0; }

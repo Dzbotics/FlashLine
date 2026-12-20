@@ -121,6 +121,19 @@ class Tracker(ABC):
     def record_agent_attempt(self, attempt: dict) -> None:
         ...
 
+    def set_status(self, robot_number: str = "", mac: str = "", status: str = "") -> dict:
+        """Set the status of one robot row (e.g. "retired" / "active").
+
+        The row is picked by robot_number and/or mac (every value given must
+        match; at least one is required). Returns the updated row. Raises
+        KeyError if no row matches. Flash history is never touched."""
+        raise NotImplementedError
+
+    def delete_robot(self, robot_number: str = "", mac: str = "") -> dict:
+        """Remove one robot row. Same matching rules as set_status. Returns the
+        removed row. Flash history (events) is kept as an audit trail."""
+        raise NotImplementedError
+
     def expire_reservations(self) -> int:
         """Drop expired reservations. Returns how many were removed."""
         return 0

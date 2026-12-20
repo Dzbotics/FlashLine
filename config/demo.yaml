@@ -1,0 +1,106 @@
+# =============================================================================
+# FlashLine DEMO config  -  no hardware needed.
+#   * Simulated ESP32 boards (click "Plug in board" on the dashboard)
+#   * Local CSV tracker seeded from data_demo/
+#   * Builds the real firmware if ESP-IDF is found, otherwise simulates the build
+#
+# Run:   python -m flashline station --config config/demo.yaml
+# Paths are relative to the repo root (the folder that contains this config/ dir).
+# =============================================================================
+
+mode: demo                 # demo | production  (production = stricter checks, human approval)
+station_id: STATION-01     # written into every tracker row
+operator: demo-operator    # default operator name (can be changed on the dashboard)
+
+# -----------------------------------------------------------------------------
+# Tracker (the robot registry). Only the CSV backend ships today.
+# -----------------------------------------------------------------------------
+tracker:
+  backend: local_csv
+  csv:
+    # >>> CHANGE THIS to point at your own dataset folder. <<<
+    # The folder must contain robots.csv (other files are created automatically).
+    data_dir: runtime/data
+    # On first run (or `python -m flashline reset-demo`) data_dir is filled
+    # with a copy of this seed folder. Set to "" to disable seeding.
+    seed_dir: data_demo
+    # Extra columns you want in robots.csv beyond the required ones.
+    # Columns already present in your CSV are kept automatically; list here
+    # any NEW columns (with a default value) that should be added.
+    extra_columns: {}
+    #   example:
+    #   extra_columns:
+    #     batch: ""
+    #     colour: "white"
+  reservation_ttl_seconds: 900     # a reserved robot number is released after this
+  pending_queue_limit: 5           # stop accepting new boards if this many writes are queued
+
+# -----------------------------------------------------------------------------
+# Firmware + build
+# -----------------------------------------------------------------------------
+firmware:
+  path: firmware_demo              # ESP-IDF project folder (contains CMakeLists.txt)
+  version_file: firmware_demo/version.txt
+  robot_id_header: main/robot_id.h # generated per unit, relative to firmware path
+  target: esp32c3
+  # Files the debugger agent is allowed to patch (relative to firmware path).
+  agent_allowlist:
+    - main/*.c
+    - main/*.h
+    # main/CMakeLists.txt is deliberately NOT allowed: CMake runs code on the
+    # station at build time, before any human has approved the patch.
+  # Files the agent may NEVER touch (wins over the allow-list).
+  agent_denylist:
+    - main/robot_id.h
+    - version.txt
+    - sdkconfig*
+    - partitions*.csv
+    - "*CMakeLists.txt"
+
+builder:
+  mode: auto        # auto = real ESP-IDF build if found, else simulated | idf | simulated
+  # ESP-IDF location. Leave blank to auto-detect (the VS Code ESP-IDF extension /
+  # EIM install at C:\Espressif\tools\eim_idf.json, then $IDF_PATH).
+  idf_path: ""
+  idf_activate_script: ""   # e.g. C:\Espressif\tools\Microsoft.v5.5.5.PowerShell_profile.ps1
+  timeout_seconds: 900
+
+# -----------------------------------------------------------------------------
+# Gates ("production ready" checks) - run in this order, fail fast.
+# -----------------------------------------------------------------------------
+gates:
+  warnings_as_errors: false
+  require_clean_tree: false        # production: true
+  require_version_bump: false      # production: true (code changed => version.txt must change)
+  size_headroom_percent: 10        # binary must leave this much of the app partition free
+  host_test_command: ["{python}", "-m", "pytest", "-q", "tests/test_versioning.py"]
+  forbidden_sdkconfig:             # config sanity: these must NOT be enabled
+    - CONFIG_LOG_DEFAULT_LEVEL_VERBOSE
+    - CONFIG_LOG_DEFAULT_LEVEL_DEBUG
+  claude_review: false             # optional advisory Claude review of the diff
+
+# -----------------------------------------------------------------------------
+# Flasher
+# -----------------------------------------------------------------------------
+flasher:
+  type: simulated                  # simulated | esptool
+  baud: 460800
+  fallback_baud: 115200
+  verify_timeout_seconds: 12
+  flash_timeout_seconds: 180
+  erase_before_flash: false
+  simulated:
+    fail_first_flash_attempt: false  # set true to demo the retry ladder
+
+# -----------------------------------------------------------------------------
+# Agents (need ANTHROPIC_API_KEY in the environment; skipped without it)
+# -----------------------------------------------------------------------------
+agents:
+  enabled: true
+  model: claude-sonnet-5-5
+  max_attempts: 3
+  auto_approve_patches: true       # demo only. Production always asks a human.
+
+ui:
+  host: 127.0.0.1
+  port: 8765

@@ -1,0 +1,9 @@
+{
+  "name": "missing_include_removed",
+  "category": "missing include",
+  "description": "#include \"driver/gpio.h\" is deleted, so GPIO_NUM_8 / gpio_* are undeclared. Needs the real ESP-IDF compiler to notice.",
+  "expected": "fix",
+  "triggers_in_simulated_builder": false,
+  "inject": [{"file": "main/main.c", "find": "#include \"driver/gpio.h\"", "replace": ""}],
+  "must_contain": ["FLASHLINE version=", "gpio_set_level(LED_GPIO", "vTaskDelay", "print_identity"]
+}

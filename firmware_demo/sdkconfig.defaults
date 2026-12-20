@@ -1,0 +1,13 @@
+# Defaults applied the first time the project is configured.
+# Target chip: ESP32-C3 (the "Super Mini" board)
+CONFIG_IDF_TARGET="esp32c3"
+
+# The Super Mini has NO UART-to-USB chip. USB goes straight into the chip's
+# built-in USB-Serial-JTAG block, so the console (printf/logs) must use it.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Normal log verbosity (the "config sanity" gate rejects DEBUG/VERBOSE).
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# 4 MB flash
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Blocks a push if tracked files look like they contain secrets.
+python scripts/secret_scan.py || exit 1

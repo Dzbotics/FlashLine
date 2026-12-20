@@ -1,0 +1,306 @@
+/* =============================================================================
+   FlashLine dashboard styles.
+
+   Brand colours, fonts and look are taken from https://dzbotics.com
+   (its home.css / Tailwind build): ink #0d0d0d, electric cyan #00e5ff,
+   teal #006875, Space Grotesk body, DM Sans display, JetBrains Mono for code.
+   The site is light with dark "ink" sections; a dark theme reads best in a
+   screen recording and on a shop-floor monitor, so we use the ink side of it.
+
+   To re-skin: change the variables in :root. Nothing else hard-codes a colour.
+   ============================================================================= */
+
+/* Fonts: the same three families dzbotics.com uses, bundled in static/fonts so
+   the dashboard works offline (all three are open-licence Google fonts). */
+@font-face { font-family: "Space Grotesk"; font-weight: 300 700; font-display: swap;
+  src: url("fonts/space-grotesk.woff2") format("woff2"); }
+@font-face { font-family: "DM Sans"; font-weight: 100 1000; font-display: swap;
+  src: url("fonts/dm-sans.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400 500; font-display: swap;
+  src: url("fonts/jetbrains-mono.woff2") format("woff2"); }
+
+:root {
+  /* --- Palette from dzbotics.com ---------------------------------------- */
+  --ink:        #0d0d0d;   /* dzbotics --ink: page background            */
+  --ink-2:      #141617;   /* slightly lifted ink for panels (derived)   */
+  --ink-3:      #1a1a1a;   /* site dark card / gradient colour           */
+  --line:       #2a2a2a;   /* site dark border                           */
+  --text:       #e9eef0;   /* site text-on-dark                          */
+  --mute:       #7f8f94;   /* site muted grey-teal                       */
+  --soft:       #55605f;   /* dzbotics --soft                            */
+  --cyan:       #00e5ff;   /* dzbotics --cyan: THE brand colour          */
+  --cyan-hi:    #5df1ff;   /* dzbotics --cyan-hi                         */
+  --cyan-dk:    #00b8cc;   /* dzbotics --cyan-dk                         */
+  --teal:       #006875;   /* dzbotics --teal                            */
+  --paper:      #fbfcfd;   /* dzbotics --paper (light surfaces)          */
+
+  /* --- Status colours (NOT from the brand: they must be unmistakable) ---
+     Shades picked to sit well next to cyan on ink. Red is the site's own
+     error red (#dc2626) brightened for text-on-dark. */
+  --green:      #2ee59d;
+  --amber:      #ffb020;
+  --red:        #ff4d5a;
+  --red-solid:  #dc2626;   /* dzbotics red, used for solid fills */
+
+  /* --- Fonts (same stacks as dzbotics.com) ------------------------------- */
+  --body:    "Space Grotesk", system-ui, "Segoe UI", sans-serif;
+  --display: "DM Sans", system-ui, "Segoe UI", sans-serif;
+  --mono:    "JetBrains Mono", ui-monospace, Consolas, monospace;
+
+  --radius: 14px;
+  /* The colour of the "current status"; app.js switches body.c-idle/busy/... */
+  --status: var(--mute);
+}
+body.c-idle  { --status: var(--mute);  }
+body.c-busy  { --status: var(--cyan);  }
+body.c-green { --status: var(--green); }
+body.c-amber { --status: var(--amber); }
+body.c-red   { --status: var(--red);   }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--ink);
+  /* a faint cyan glow in the corner, like the site's hero */
+  background-image: radial-gradient(900px 500px at 85% -10%, rgba(0,229,255,.07), transparent 70%);
+  background-attachment: fixed;
+  color: var(--text);
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.45;
+  min-height: 100vh;
+}
+h1, h2 { font-family: var(--display); margin: 0; }
+h2 { font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); font-weight: 600; margin-bottom: 12px; }
+.mono   { font-family: var(--mono); }
+.muted  { color: var(--mute); }
+.small  { font-size: 13px; }
+.accent { color: var(--cyan); }
+.hidden { display: none !important; }
+
+/* ---- Header --------------------------------------------------------------- */
+.topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  padding: 14px 32px; border-bottom: 1px solid var(--line);
+  background: rgba(13,13,13,.85); backdrop-filter: blur(8px);
+  position: sticky; top: 0; z-index: 20;
+}
+.brand { display: flex; align-items: center; gap: 12px; color: var(--cyan); }
+.logo { width: 34px; height: 34px; }
+.wordmark { font-family: var(--display); font-size: 26px; font-weight: 500; color: var(--text); letter-spacing: -.01em; }
+.wordmark b { color: var(--cyan); font-weight: 700; }
+.top-meta { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; justify-content: flex-end; }
+.meta-item { display: flex; align-items: baseline; gap: 8px; font-size: 14px; }
+.meta-label { color: var(--mute); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
+.badge {
+  font-family: var(--mono); font-size: 12px; font-weight: 500; letter-spacing: .08em;
+  padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line); color: var(--mute);
+}
+.badge.demo       { color: var(--cyan);  border-color: var(--cyan-dk); background: rgba(0,229,255,.08); }
+.badge.production { color: var(--amber); border-color: var(--amber);   background: rgba(255,176,32,.08); }
+.badge.sim        { color: var(--cyan-hi); border-color: var(--teal);  background: rgba(0,104,117,.25); }
+.badge.usb        { color: var(--green); border-color: var(--green);   background: rgba(46,229,157,.08); }
+#operator {
+  background: transparent; border: 0; border-bottom: 1px dashed var(--soft); color: var(--text);
+  font: inherit; width: 150px; padding: 2px 0;
+}
+#operator:focus { outline: none; border-bottom: 1px solid var(--cyan); }
+.ws-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red-solid); box-shadow: 0 0 0 3px rgba(220,38,38,.2); }
+.ws-dot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(46,229,157,.2); }
+
+/* ---- Layout --------------------------------------------------------------- */
+.layout {
+  display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 20px;
+  padding: 22px 32px 48px; max-width: 1840px; margin: 0 auto;
+}
+.col-main, .col-side { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.robots { grid-column: 1 / -1; }
+@media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+
+.panel {
+  background: var(--ink-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 24px;
+}
+
+/* ---- 2. Big status panel -------------------------------------------------- */
+.status {
+  display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: center;
+  border-color: var(--status);
+  /* the glow is what makes green/amber/red readable from across a room */
+  box-shadow: 0 0 0 1px var(--status) inset, 0 0 50px -12px var(--status);
+  background: linear-gradient(135deg, var(--ink-2), color-mix(in srgb, var(--status) 9%, var(--ink-2)));
+  transition: border-color .3s, box-shadow .3s;
+  min-height: 260px;
+}
+.state-label { font-family: var(--mono); font-size: 13px; letter-spacing: .18em; color: var(--status); margin-bottom: 6px; }
+.headline {
+  font-size: clamp(34px, 4.2vw, 66px); line-height: 1.05; font-weight: 700; letter-spacing: -.02em;
+  color: var(--status); margin: 0 0 10px; overflow-wrap: anywhere;
+}
+.detail { font-size: 22px; color: var(--text); margin: 0; }
+.failure {
+  margin-top: 16px; padding: 10px 14px; border-radius: 10px;
+  background: rgba(220,38,38,.12); border: 1px solid var(--red-solid); font-size: 15px;
+}
+.failure code { font-family: var(--mono); color: var(--red); }
+body.c-idle .headline { color: var(--text); }
+body.c-busy .headline { animation: pulse 1.6s ease-in-out infinite; }
+body.c-busy .status   { animation: glow 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .62; } }
+@keyframes glow  { 50% { box-shadow: 0 0 0 1px var(--status) inset, 0 0 80px -10px var(--status); } }
+
+.status-robot { text-align: right; border-left: 1px solid var(--line); padding-left: 24px; }
+.robot-caption { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--mute); }
+.robot-number { font-family: var(--display); font-weight: 700; font-size: 92px; line-height: 1; color: var(--text); }
+.robot-number.empty { color: var(--soft); }
+.robot-versions { font-family: var(--mono); font-size: 15px; color: var(--cyan-hi); min-height: 22px; margin: 4px 0 10px; }
+.board-info { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 13px; text-align: left; }
+.board-info dt { color: var(--mute); }
+.board-info dd { margin: 0; font-family: var(--mono); color: var(--text); text-align: right; overflow-wrap: anywhere; }
+
+/* ---- 3. Pipeline ---------------------------------------------------------- */
+.pipeline { list-style: none; margin: 0; padding: 0; display: flex; align-items: flex-start; }
+.step { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; position: relative; min-width: 0; }
+/* the connector line between two steps */
+.step:not(:first-child)::before {
+  content: ""; position: absolute; top: 19px; right: 50%; width: 100%; height: 3px; background: var(--line); z-index: 0;
+}
+.step.done:not(:first-child)::before,
+.step.skipped:not(:first-child)::before { background: var(--green); }
+.step.running:not(:first-child)::before { background: linear-gradient(90deg, var(--green), var(--cyan)); }
+.step-icon {
+  width: 40px; height: 40px; border-radius: 50%; z-index: 1; display: grid; place-items: center;
+  background: var(--ink-3); border: 2px solid var(--line); color: var(--mute); font-weight: 700; font-size: 18px;
+}
+.step-name { margin-top: 8px; font-size: 14px; font-weight: 500; color: var(--mute); }
+.step-detail { font-size: 12px; color: var(--soft); max-width: 110px; overflow-wrap: anywhere; min-height: 16px; }
+.step.running .step-icon { border-color: var(--cyan); color: var(--cyan); animation: spin-ring 1.2s linear infinite; border-top-color: transparent; }
+.step.running .step-name { color: var(--cyan); }
+.step.done .step-icon    { border-color: var(--green); color: var(--ink); background: var(--green); }
+.step.done .step-name    { color: var(--text); }
+.step.skipped .step-icon { border-color: var(--soft); color: var(--mute); border-style: dashed; }
+.step.failed .step-icon  { border-color: var(--red); background: var(--red-solid); color: #fff; }
+.step.failed .step-name  { color: var(--red); }
+@keyframes spin-ring { to { transform: rotate(360deg); } }
+/* keep the glyph upright while the ring spins */
+.step.running .step-icon span { animation: spin-ring 1.2s linear infinite reverse; }
+
+.gates { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px; }
+.gate { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; font-size: 13px; border: 1px solid var(--line); background: var(--ink-3); }
+.gate .gdot { width: 9px; height: 9px; border-radius: 50%; background: var(--mute); }
+.gate.pass .gdot { background: var(--green); }
+.gate.warn { border-color: var(--amber); }  .gate.warn .gdot { background: var(--amber); }
+.gate.fail { border-color: var(--red);   }  .gate.fail .gdot { background: var(--red); }
+.gate.skip { color: var(--mute); }
+.gate small { color: var(--mute); font-family: var(--mono); }
+
+/* ---- 4. Amber prompt ------------------------------------------------------ */
+.prompt { border-color: var(--amber); box-shadow: 0 0 40px -10px var(--amber); background: linear-gradient(135deg, var(--ink-2), rgba(255,176,32,.08)); }
+.prompt-head { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
+.prompt-head h2 { margin: 0; color: var(--text); font-size: 24px; text-transform: none; letter-spacing: 0; }
+.prompt-tag { font-family: var(--mono); font-size: 11px; letter-spacing: .14em; background: var(--amber); color: var(--ink); padding: 4px 10px; border-radius: 6px; font-weight: 500; animation: pulse 1.4s ease-in-out infinite; }
+.prompt-message { font-size: 18px; margin: 6px 0 14px; }
+.prompt-diagnosis { background: var(--ink-3); border-left: 3px solid var(--cyan); padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; font-size: 14px; }
+.prompt-diagnosis b { color: var(--cyan); }
+.patch { background: #0a0a0a; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; max-height: 300px; overflow: auto; font-family: var(--mono); font-size: 13px; line-height: 1.5; }
+.patch .l { display: block; white-space: pre; }
+.patch .add  { color: var(--green); background: rgba(46,229,157,.09); }
+.patch .del  { color: var(--red);   background: rgba(255,77,90,.09); }
+.patch .hunk { color: var(--cyan-hi); }
+.patch .meta { color: var(--mute); }
+.prompt-buttons { display: flex; gap: 12px; flex-wrap: wrap; }
+
+/* ---- Buttons / inputs ----------------------------------------------------- */
+.btn {
+  font: inherit; font-weight: 600; cursor: pointer; padding: 10px 20px; border-radius: 10px;
+  background: var(--ink-3); color: var(--text); border: 1px solid var(--line); transition: .15s;
+}
+.btn:hover { border-color: var(--cyan); color: var(--cyan); }
+.btn.primary { background: var(--cyan); color: var(--ink); border-color: var(--cyan); }
+.btn.primary:hover { background: var(--cyan-hi); color: var(--ink); }
+.btn.danger { border-color: var(--red); color: var(--red); }
+.btn.danger:hover { background: var(--red-solid); color: #fff; }
+.btn.amber { background: var(--amber); color: var(--ink); border-color: var(--amber); }
+.btn.amber:hover { filter: brightness(1.1); color: var(--ink); }
+.btn.small { padding: 4px 10px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+select, input[type=search] {
+  font: inherit; background: var(--ink-3); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+}
+select:focus, input[type=search]:focus { outline: none; border-color: var(--cyan); }
+.check { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
+.check input { accent-color: var(--cyan); width: 16px; height: 16px; }
+
+/* ---- 5. Agent / 6. Simulator --------------------------------------------- */
+.agent { border-color: var(--teal); }
+.agent-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; }
+.pill { font-family: var(--mono); font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--cyan-dk); color: var(--cyan); }
+.pill.patched   { border-color: var(--green); color: var(--green); }
+.pill.failed    { border-color: var(--red);   color: var(--red); }
+.pill.escalated { border-color: var(--amber); color: var(--amber); }
+.pill.thinking::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: dots 1.2s steps(4, end) infinite; }
+@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+
+.sim-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+.sim-or { color: var(--mute); }
+#sim-existing { min-width: 320px; font-family: var(--mono); font-size: 13px; }
+#sim-msg { min-height: 18px; margin: 0; }
+
+/* ---- 8. Log --------------------------------------------------------------- */
+.log-panel { display: flex; flex-direction: column; height: 100%; min-height: 420px; }
+.log {
+  flex: 1; overflow-y: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
+  background: #0a0a0a; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; max-height: 640px;
+}
+.log-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-line .ts { color: var(--soft); margin-right: 8px; }
+.log-line.info  { color: var(--text); }
+.log-line.warn  { color: var(--amber); }
+.log-line.error { color: var(--red); }
+
+/* ---- 7. Robots table ------------------------------------------------------ */
+.robots-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 8px; }
+.robots-head h2 { margin: 0; }
+.robots-head input { width: 320px; }
+.integrity { margin-bottom: 12px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--red-solid); background: rgba(220,38,38,.12); font-size: 14px; }
+.integrity b { color: var(--red); }
+.table-wrap { overflow: auto; max-height: 520px; border: 1px solid var(--line); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { position: sticky; top: 0; background: var(--ink-3); color: var(--mute); text-align: left; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; padding: 10px 14px; white-space: nowrap; z-index: 1; }
+td { padding: 9px 14px; border-top: 1px solid var(--line); white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: rgba(0,229,255,.06); }
+td.mono, td.num { font-family: var(--mono); font-size: 13px; }
+tr.outdated td:nth-child(n) { background: rgba(255,176,32,.06); }
+tr.outdated td.fw { color: var(--amber); }
+tr.issue td { background: rgba(220,38,38,.16); color: #ffd3d6; }
+tr.active-row td { background: rgba(0,229,255,.14); }
+.chip { font-family: var(--mono); font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--mute); }
+.chip.active { color: var(--green); border-color: var(--green); }
+.chip.failed_flash, .chip.failed { color: var(--red); border-color: var(--red); }
+.chip.retired { color: var(--soft); }
+.chip.outdated { color: var(--amber); border-color: var(--amber); margin-left: 8px; }
+.empty-row td { text-align: center; color: var(--mute); padding: 28px; cursor: default; }
+
+/* ---- Drawer --------------------------------------------------------------- */
+.drawer-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 30; }
+.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 520px; max-width: 95vw; z-index: 31;
+  background: var(--ink-2); border-left: 1px solid var(--cyan-dk); padding: 24px; overflow-y: auto;
+  box-shadow: -20px 0 60px rgba(0,0,0,.6); animation: slide-in .2s ease-out;
+}
+@keyframes slide-in { from { transform: translateX(40px); opacity: 0; } }
+.drawer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.drawer-head h2 { margin: 0; color: var(--text); font-size: 22px; text-transform: none; letter-spacing: 0; }
+.kv { display: grid; grid-template-columns: 150px 1fr; gap: 4px 12px; font-size: 13px; margin-bottom: 22px; }
+.kv dt { color: var(--mute); } .kv dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.timeline { list-style: none; margin: 0; padding: 0 0 0 16px; border-left: 2px solid var(--line); }
+.timeline li { position: relative; padding: 0 0 18px 18px; }
+.timeline li::before { content: ""; position: absolute; left: -25px; top: 5px; width: 12px; height: 12px; border-radius: 50%; background: var(--mute); border: 2px solid var(--ink-2); }
+.timeline li.ok::before   { background: var(--green); }
+.timeline li.bad::before  { background: var(--red); }
+.timeline li.skip::before { background: var(--amber); }
+.tl-title { font-weight: 600; }
+.tl-sub { font-family: var(--mono); font-size: 12px; color: var(--mute); overflow-wrap: anywhere; }
+
+/* Scrollbars that match the dark theme */
+* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }

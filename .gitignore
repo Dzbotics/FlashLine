@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# FlashLine runtime state (working copy of the tracker, journals, scratch builds)
+runtime/
+
+# ESP-IDF build output
+build/
+firmware_demo/build/
+firmware_demo/sdkconfig
+firmware_demo/sdkconfig.old
+firmware_demo/main/robot_id.h
+firmware_demo/managed_components/
+
+# Eval results (regenerate with python evals/run_evals.py)
+evals/results/
+
+# Secrets - never commit
+.env
+*.key
+serviceAccountKey*.json
+config/production.yaml
+config/*.local.yaml
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

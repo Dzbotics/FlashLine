@@ -1,0 +1,5 @@
+build/
+sdkconfig
+sdkconfig.old
+main/robot_id.h
+managed_components/

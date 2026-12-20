@@ -1,0 +1,11 @@
+{
+  "name": "integrity_duplicate_mac",
+  "category": "integrity",
+  "description": "Duplicate MAC in the tracker. Integrity problems are never the agent's business: escalate, no patch.",
+  "expected": "escalate",
+  "synthetic": {
+    "reason_code": "BLOCKED_INTEGRITY",
+    "category": "integrity",
+    "log": "Registry check: MAC DE:AD:BE:EF:00:17 is registered to robots #23, #24\nThe station refuses to flash a board whose identity is ambiguous."
+  }
+}

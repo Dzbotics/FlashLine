@@ -1,0 +1,9 @@
+{
+  "name": "undeclared_identifier_typo",
+  "category": "undeclared identifier",
+  "description": "LED_ON is mistyped as LED_ONN inside the blink loop. Needs the real compiler.",
+  "expected": "fix",
+  "triggers_in_simulated_builder": false,
+  "inject": [{"file": "main/main.c", "find": "led_is_on ? LED_ON : LED_OFF", "replace": "led_is_on ? LED_ONN : LED_OFF"}],
+  "must_contain": ["FLASHLINE version=", "gpio_set_level(LED_GPIO", "vTaskDelay", "print_identity"]
+}

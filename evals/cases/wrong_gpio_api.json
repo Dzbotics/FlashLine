@@ -1,0 +1,9 @@
+{
+  "name": "wrong_gpio_api",
+  "category": "wrong API call",
+  "description": "gpio_set_direction() is replaced by a function that does not exist in ESP-IDF (gpio_set_mode). Needs the real compiler.",
+  "expected": "fix",
+  "triggers_in_simulated_builder": false,
+  "inject": [{"file": "main/main.c", "find": "gpio_set_direction(LED_GPIO, GPIO_MODE_OUTPUT);", "replace": "gpio_set_mode(LED_GPIO, GPIO_MODE_OUTPUT);"}],
+  "must_contain": ["FLASHLINE version=", "gpio_set_level(LED_GPIO", "vTaskDelay", "print_identity"]
+}

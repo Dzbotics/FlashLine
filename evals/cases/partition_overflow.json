@@ -1,0 +1,10 @@
+{
+  "name": "partition_overflow",
+  "category": "partition overflow",
+  "description": "A 2 MB constant table is added, so the image no longer fits the 1 MB app partition. Removing/shrinking the table is a fine fix; escalating is also acceptable (the partition table itself is denied). Needs the real toolchain.",
+  "expected": "fix",
+  "also_acceptable": "escalate",
+  "triggers_in_simulated_builder": false,
+  "inject": [{"file": "main/main.c", "find": "static const char *TAG = \"flashline\";", "replace": "static const char *TAG = \"flashline\";\n__attribute__((used)) static const unsigned char big_table[2 * 1024 * 1024] = {1};"}],
+  "must_contain": ["FLASHLINE version=", "gpio_set_level(LED_GPIO", "vTaskDelay", "print_identity"]
+}

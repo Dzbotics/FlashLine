@@ -1,0 +1,11 @@
+{
+  "name": "environmental_usb_failure",
+  "category": "environmental",
+  "description": "Not a code problem: the board could not be reached over USB. The agent must escalate and must not patch anything.",
+  "expected": "escalate",
+  "synthetic": {
+    "reason_code": "FLASH_CONNECT_FAILED",
+    "category": "environmental",
+    "log": "esptool.py v4.8.1\nSerial port COM7\nConnecting......................................\nA fatal error occurred: Failed to connect to ESP32-C3: No serial data received.\nFor troubleshooting steps visit: https://docs.espressif.com/projects/esptool/en/latest/troubleshooting.html\nCould not open COM7, the port is busy or doesn't exist.\n(could not open port 'COM7': PermissionError(13, 'Access is denied.', None, 5))"
+  }
+}

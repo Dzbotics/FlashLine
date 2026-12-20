@@ -1,0 +1,9 @@
+{
+  "name": "missing_include_typo",
+  "category": "missing include",
+  "description": "The gpio header name is misspelled (driver/gpoi.h), so the header cannot be found.",
+  "expected": "fix",
+  "triggers_in_simulated_builder": true,
+  "inject": [{"file": "main/main.c", "find": "#include \"driver/gpio.h\"", "replace": "#include \"driver/gpoi.h\""}],
+  "must_contain": ["FLASHLINE version=", "gpio_set_level(LED_GPIO", "vTaskDelay", "print_identity"]
+}

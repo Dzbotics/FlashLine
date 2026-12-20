@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<!--
+  FlashLine operator dashboard.
+  Plain HTML + CSS + vanilla JS: no build step, no CDN, works fully offline.
+  Structure only lives here; look & feel is in style.css, behaviour in app.js.
+  app.js fills every element below by id (e.g. #headline, #robots-body).
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlashLine Station</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="c-idle">
+
+  <!-- 1. HEADER: who/what this station is -->
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <!-- a lightning bolt over a chip outline = "flash" + "board" -->
+        <rect x="5" y="5" width="22" height="22" rx="5" fill="none" stroke="currentColor" stroke-width="2"/>
+        <path d="M17.5 8 L10 17.5 H15.5 L14 24 L22 14 H16.5 Z" fill="currentColor"/>
+      </svg>
+      <span class="wordmark">Flash<b>Line</b></span>
+    </div>
+    <div class="top-meta">
+      <span class="meta-item"><span class="meta-label">Station</span> <span id="station-id">—</span></span>
+      <span id="mode-badge" class="badge">—</span>
+      <span id="flasher-badge" class="badge">—</span>
+      <label class="meta-item">
+        <span class="meta-label">Operator</span>
+        <input id="operator" type="text" spellcheck="false" maxlength="40" title="Click, type a name, press Enter">
+      </label>
+      <span class="meta-item"><span class="meta-label">Firmware target</span>
+        <span id="target-version" class="mono accent">—</span></span>
+      <span id="ws-dot" class="ws-dot" title="Live connection"></span>
+    </div>
+  </header>
+
+  <main class="layout">
+
+    <!-- LEFT COLUMN: what is happening right now -->
+    <section class="col-main">
+
+      <!-- 2. BIG STATUS PANEL -->
+      <div id="status-panel" class="panel status">
+        <div class="status-text">
+          <div id="state-label" class="state-label">IDLE</div>
+          <h1 id="headline" class="headline">Waiting for a board</h1>
+          <p id="detail" class="detail"></p>
+          <div id="failure" class="failure hidden"></div>
+        </div>
+        <div class="status-robot">
+          <div class="robot-caption">Robot</div>
+          <div id="robot-number" class="robot-number">—</div>
+          <div id="robot-versions" class="robot-versions"></div>
+          <dl id="board-info" class="board-info"></dl>
+        </div>
+      </div>
+
+      <!-- 3. STEP PIPELINE (+ gate results under it) -->
+      <div class="panel">
+        <ol id="pipeline" class="pipeline"></ol>
+        <div id="gates" class="gates hidden"></div>
+      </div>
+
+      <!-- 4. AMBER PROMPT: appears only when the station needs a human -->
+      <div id="prompt-card" class="panel prompt hidden">
+        <div class="prompt-head"><span class="prompt-tag">NEEDS ACTION</span>
+          <h2 id="prompt-title"></h2></div>
+        <p id="prompt-message" class="prompt-message"></p>
+        <div id="prompt-diagnosis" class="prompt-diagnosis hidden"></div>
+        <pre id="prompt-patch" class="patch hidden"></pre>
+        <div id="prompt-buttons" class="prompt-buttons"></div>
+      </div>
+
+      <!-- 5. AGENT PANEL: debugger-agent progress -->
+      <div id="agent-panel" class="panel agent hidden">
+        <h2>Debugger agent</h2>
+        <div id="agent-body"></div>
+      </div>
+
+      <!-- 6. SIMULATOR: only shown when flasher.type is "simulated" -->
+      <div id="sim-panel" class="panel sim hidden">
+        <h2>Simulator <span class="muted">(no hardware needed)</span></h2>
+        <div class="sim-row">
+          <button id="btn-plug-new" class="btn primary">Plug in NEW board</button>
+          <span class="sim-or">or replay</span>
+          <select id="sim-existing" title="Replay a board that is already in the tracker">
+            <option value="">Existing robot…</option>
+          </select>
+          <button id="btn-plug-existing" class="btn">Plug in</button>
+        </div>
+        <div class="sim-row">
+          <label class="check"><input id="sim-flaky" type="checkbox"> Flaky connection</label>
+          <button id="btn-unplug" class="btn">Unplug</button>
+        </div>
+        <p id="sim-msg" class="muted small"></p>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: logs -->
+    <aside class="col-side">
+      <!-- 8. LIVE LOG -->
+      <div class="panel log-panel">
+        <h2>Live log</h2>
+        <div id="log" class="log"></div>
+      </div>
+    </aside>
+
+    <!-- 7. ROBOTS TABLE (full width) -->
+    <section class="panel robots">
+      <div class="robots-head">
+        <h2>Robots <span id="robot-count" class="muted"></span></h2>
+        <input id="search" type="search" placeholder="Search any column…" spellcheck="false">
+      </div>
+      <div id="integrity" class="integrity hidden"></div>
+      <div class="table-wrap">
+        <table id="robots-table">
+          <thead id="robots-head"></thead>
+          <tbody id="robots-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Side drawer: flash history of the clicked robot -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="drawer" class="drawer hidden" aria-label="Robot history">
+    <div class="drawer-head">
+      <h2 id="drawer-title">Robot</h2>
+      <button id="drawer-close" class="btn small" aria-label="Close">✕</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

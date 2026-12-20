@@ -1,0 +1,9 @@
+{
+  "name": "syntax_missing_semicolon",
+  "category": "syntax error",
+  "description": "A semicolon is deleted after gpio_reset_pin(). Trivial one-line fix.",
+  "expected": "fix",
+  "triggers_in_simulated_builder": true,
+  "inject": [{"file": "main/main.c", "find": "gpio_reset_pin(LED_GPIO);", "replace": "gpio_reset_pin(LED_GPIO)"}],
+  "must_contain": ["FLASHLINE version=", "gpio_set_level(LED_GPIO", "vTaskDelay", "print_identity"]
+}

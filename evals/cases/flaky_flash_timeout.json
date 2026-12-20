@@ -1,0 +1,11 @@
+{
+  "name": "flaky_flash_timeout",
+  "category": "flash (physical)",
+  "description": "Write timeouts mid-flash (bad cable / brownout). Hardware symptom, not firmware: escalate with no patch.",
+  "expected": "escalate",
+  "synthetic": {
+    "reason_code": "FLASH_WRITE_TIMEOUT",
+    "category": "flash",
+    "log": "Writing at 0x00010000... (12 %)\nWriting at 0x00014000... (18 %)\nA fatal error occurred: Failed to write to target RAM (result was 01070000: Operation timed out)\nBrownout detector was triggered\nrst:0xf (BROWNOUT_RST)"
+  }
+}

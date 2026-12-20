@@ -73,7 +73,7 @@ python -m flashline doctor      # shows what is installed and what is optional/m
 python -m flashline station --config config/demo.yaml
 ```
 
-Your browser opens **http://127.0.0.1:8765**. In the **Simulator** panel:
+Your browser opens **http://127.0.0.1:8765**. The first time, create a supervisor account on the login screen (see section 4b). In the **Simulator** panel:
 
 1. **Plug in NEW board**: a fake board with a random MAC becomes the next robot (#29). Watch every step turn green.
 2. Click **Unplug**, then pick robot **#4** (v1.0.0) from the dropdown: it is **upgraded** and keeps number #4.
@@ -110,6 +110,35 @@ Developer mode runs the same pipeline once from the terminal, with no dashboard:
 ```bash
 python -m flashline log-robot --config config/hardware.yaml --port COM5
 ```
+
+## 4b. Operator app: icon, login, shifts
+
+On a station laptop the operator never touches a terminal. Install the icon once:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_shortcut.ps1
+```
+
+This puts **FlashLine** on the Desktop (add `-Config config\demo.yaml` for a demo laptop). Double-clicking it opens FlashLine in its own window (Edge or Chrome in app mode, no tabs, no console) with the login screen. It is the same as running `python -m flashline app --config config/hardware.yaml`.
+
+| Who | What they do |
+| --- | --- |
+| **First start** | The login screen asks for a **supervisor** account (name + PIN). Only possible on the station itself. |
+| **Supervisor** | **Shifts** button: add operators (name, PIN, role), reset PINs, disable people, see everyone's hours and output, download a CSV. |
+| **Operator** | Picks their name, enters the PIN, plugs in boards. The header shows their name, time on shift, boards done and boards per hour. Their name is written on every flash event. They can see their own shifts under **Shifts**. |
+
+How the tracking works:
+
+* A **shift** is one login. It ends on **Log out**, when the window is closed, or after `auth.idle_timeout_minutes` (default 30) with no clicks and no boards. An idle shift is ended at the time of the last activity, so a forgotten logout does not inflate anyone's hours. If the laptop loses power, the shift is closed at its last heartbeat (written every minute).
+* **Output per hour** is boards flashed OK divided by hours on shift. Failed boards and boards that were already current are counted separately and do not count as output. No rate is shown for the first 5 minutes.
+* A shift counts for the day it started.
+* Logging out is refused while a board is being flashed. If someone closes the window mid-flash, the window comes back instead of killing the flash.
+* A board plugged in while nobody is logged in waits ("Log in to start") and starts as soon as someone logs in.
+* Wrong PIN 5 times locks that name for a minute.
+
+Accounts and shifts live in `runtime/auth/` (`operators.json` has PIN hashes only, `shifts.jsonl` is append-only). Change the folder with `auth.data_dir` and back it up. Set `auth.required: false` to turn login off (one fixed operator name, no shift tracking).
+
+Accounts can also be managed from a terminal: `python -m flashline operators list|add|pin|disable|enable NAME`.
 
 ## 5. Debugger agent (optional)
 
@@ -167,12 +196,15 @@ flashline/
   diffcheck.py     git diff rules (credentials, debug flags, version bump)
   flasher/         esptool (real) and simulated boards
   watcher.py       USB plug/unplug detection
+  shifts.py        operator accounts (PIN), login sessions, shift log + reports
+  appwindow.py     the desktop-app launcher (`python -m flashline app`)
   agents/          Claude debugger + reviewer
   mcp_server.py    MCP tools for Claude
   ui/              dashboard (FastAPI + vanilla JS)
 evals/           injected failures to score the debugger agent
 tests/           pytest suite
-runtime/         created at run time: working tracker copy, run journals, sandboxes (gitignored)
+scripts/         install_shortcut.ps1 (desktop icon), make_icon.py, secret_scan.py
+runtime/         created at run time: tracker copy, run journals, sandboxes, auth/ (accounts + shifts), station.log (gitignored)
 ```
 
 Runtime files: the working tracker is `runtime/data/*.csv`. There is one audit journal per run at `runtime/journal/<run_id>.jsonl`.

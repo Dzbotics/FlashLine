@@ -73,6 +73,39 @@ def _window_command(browser: str, url: str, profile: Path) -> list[str]:
             "--no-default-browser-check", "--disable-background-mode", "--window-size=1500,950"]
 
 
+def _profile_in_use(profile: Path) -> bool:
+    """Is a browser still running on this private profile?
+
+    Edge/Chrome's first process hands over to the real browser process and exits, so we
+    cannot just wait on it. The browser holds a lock file in its profile for as long as it
+    runs (locked on Windows, a symlink on Linux/macOS): that is our "window is open" signal."""
+    if sys.platform == "win32":
+        lock = profile / "lockfile"
+        if not lock.exists():
+            return False
+        try:
+            with open(lock, "rb"):
+                return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    lock = profile / "SingletonLock"
+    return lock.is_symlink() or lock.exists()
+
+
+def _wait_for_window(profile: Path, opened_within: float = 20.0) -> bool:
+    """Block until the app window is closed. False if it never appeared."""
+    deadline = time.monotonic() + opened_within
+    while not _profile_in_use(profile):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.25)
+    while _profile_in_use(profile):
+        time.sleep(1.0)
+    return True
+
+
 def run_app(cfg, no_window: bool = False) -> int:
     from .orchestrator import Station
     from .ui.server import create_app
@@ -116,7 +149,13 @@ def run_app(cfg, no_window: bool = False) -> int:
         if browser:
             profile.mkdir(parents=True, exist_ok=True)
             while True:
-                subprocess.Popen(_window_command(browser, url, profile)).wait()
+                subprocess.Popen(_window_command(browser, url, profile))
+                if not _wait_for_window(profile):
+                    print("The app window did not open; opening the default browser instead.")
+                    webbrowser.open(url)
+                    while thread.is_alive():          # no way to see that window close: run until killed
+                        time.sleep(0.5)
+                    break
                 # Window closed. Never pull the plug mid-flash: bring the window back instead.
                 if not station.busy:
                     break

@@ -30,6 +30,7 @@ from typing import Optional
 import serial
 from serial.tools import list_ports
 
+from .. import credentials
 from ..builder import _kill_tree, track_process, untrack_process
 from ..models import BoardInfo, BuildResult, Category, FlashLineError, VerifyResult, normalize_mac
 from .base import Flasher, LogFn, parse_identity_line
@@ -73,7 +74,7 @@ class EsptoolFlasher(Flasher):
         log("$ esptool " + " ".join(args))
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
-                                errors="replace", bufsize=1)
+                                errors="replace", bufsize=1, env=credentials.scrubbed_env())
         timed_out = threading.Event()
 
         def _watchdog():

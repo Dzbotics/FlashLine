@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import credentials
 from .models import BuildResult
 
 LogFn = Callable[[str], None]
@@ -457,7 +458,7 @@ class Builder:
         # are set when FlashLine is launched from Git Bash (idf.py refuses to run then).
         drop = {"VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH", "MSYSTEM", "MSYSTEM_PREFIX",
                 "MINGW_PREFIX", "MINGW_CHOST", "MINGW_PACKAGE_PREFIX", "MSYSTEM_CARCH", "MSYSTEM_CHOST"}
-        env = {k: v for k, v in os.environ.items() if k not in drop}
+        env = credentials.scrubbed_env(extra_drop=drop)   # build tools run code we don't control: no API keys
         env.update(PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, env=env, text=True,

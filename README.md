@@ -142,14 +142,15 @@ Accounts can also be managed from a terminal: `python -m flashline operators lis
 
 ## 5. Debugger agent (optional)
 
-Set your key, then start the station:
+Store your key once in the operating system's credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service). It is encrypted per user and never written to a file:
 
 ```bash
-# Windows PowerShell
-$env:ANTHROPIC_API_KEY = "sk-ant-..."
-# macOS / Linux
-export ANTHROPIC_API_KEY=sk-ant-...
+python -m flashline key set       # prompts for the key; the input is hidden
+python -m flashline key status    # shows where it comes from (masked), never the key
+python -m flashline key delete
 ```
+
+The `ANTHROPIC_API_KEY` environment variable also works and takes priority (handy for CI or a one-off shell). `python -m flashline doctor` reports which one is in use.
 
 To see the agent work, break the firmware on purpose. For example, delete a `;` in `firmware_demo/main/main.c`, then plug in a board. The build fails and the agent reads the compiler log. It proposes a patch, which is applied to a **sandbox copy** (`runtime/sandbox/`) and never to your files. The pipeline then re-runs every gate. In demo mode the patch is auto-approved. In production an operator must approve it on the dashboard. Every attempt is logged in `agent_attempts.csv`.
 
@@ -215,7 +216,16 @@ Runtime files: the working tracker is `runtime/data/*.csv`. There is one audit j
 - **Robot numbers are reserved, then committed.** A failed flash never burns a number.
 - **The agent works only in a sandbox,** only on allow-listed files, for at most 3 attempts. It never touches the flasher or the tracker.
 - **Integrity problems** (duplicate MAC, retired robot, downgrade) always go to a human.
-- **Secret scan before push:** `git config core.hooksPath .githooks`
+- **Secret scan before push:** `git config core.hooksPath .githooks` (enable once per clone)
+
+## Security
+
+- **API key.** Kept in the OS credential store, or the environment. Never in a config file or the repo. Passed to the Claude API only. Build tools, host tests and esptool run **without** it (all secret-looking environment variables are removed from child processes).
+- **Redaction.** Anything that looks like a key, token, password or private key is masked in the dashboard log and in the firmware/log text sent to the model, so a Wi-Fi password in `main.c` is not uploaded.
+- **What leaves the station.** Only when agents are enabled and a build fails: the trimmed build log, the allow-listed firmware source files and the diff go to the Claude API. Set `agents.enabled: false` for fully offline operation.
+- **Dashboard.** Binds to `127.0.0.1`. With login on, every data endpoint and the live socket require a session (httpOnly, same-site cookie). Wrong-Host and cross-site requests are refused (DNS-rebinding and cross-site protection), responses carry a strict Content-Security-Policy, and error details stay in the station log. Binding to any other address is refused unless operator login is on; add extra host names under `ui.allowed_hosts`.
+- **Accounts.** PINs are stored as salted scrypt hashes, with a lock-out after repeated wrong PINs. Operator names starting with `= + - @` are refused so exported CSVs cannot run as spreadsheet formulas.
+- **Agent sandbox.** The agent edits a scratch copy, only allow-listed files, validated twice, and a human approves in production.
 
 The dashboard fonts (Space Grotesk, DM Sans, JetBrains Mono) are bundled under the SIL Open Font License 1.1: see `flashline/ui/static/fonts/OFL.txt`.
 

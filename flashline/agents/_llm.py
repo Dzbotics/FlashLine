@@ -1,7 +1,7 @@
 """Shared plumbing for the Claude-backed agents (debugger, reviewer).
 
 Design rules (plan section 6.3):
-  * Agents REQUIRE a real ANTHROPIC_API_KEY. Without one `available()` is False
+  * Agents REQUIRE a real API key (environment variable or OS credential store, see credentials.py). Without one `available()` is False
     and the pipeline escalates to a human. There is deliberately no offline
     "heuristic" fallback: we never fake a diagnosis.
   * The model must answer in JSON that matches a schema (structured outputs).
@@ -12,8 +12,9 @@ Design rules (plan section 6.3):
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
+
+from .. import credentials
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_MAX_TOKENS = 8000
@@ -25,7 +26,7 @@ class LLMError(Exception):
 
 
 def api_key_present() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+    return bool(credentials.get_api_key())
 
 
 def sdk_importable() -> bool:
@@ -65,7 +66,7 @@ def call_json(settings: dict, system: str, user: str, schema: dict) -> dict:
     import anthropic
 
     # max_retries=2 is the SDK default and covers 429/5xx; timeout is per request.
-    client = anthropic.Anthropic(timeout=settings["timeout"])
+    client = anthropic.Anthropic(api_key=credentials.get_api_key(), timeout=settings["timeout"])
     try:
         resp = client.messages.create(
             model=settings["model"],
@@ -78,11 +79,11 @@ def call_json(settings: dict, system: str, user: str, schema: dict) -> dict:
             },
         )
     except anthropic.APIStatusError as e:
-        raise LLMError(f"Claude API error {e.status_code}: {getattr(e, 'message', e)}") from e
+        raise LLMError(credentials.redact(f"Claude API error {e.status_code}: {getattr(e, 'message', e)}")) from e
     except anthropic.APIConnectionError as e:
-        raise LLMError(f"Could not reach the Claude API: {e}") from e
+        raise LLMError(credentials.redact(f"Could not reach the Claude API: {e}")) from e
     except Exception as e:  # never let an SDK surprise crash the station
-        raise LLMError(f"Unexpected error calling Claude: {type(e).__name__}: {e}") from e
+        raise LLMError(credentials.redact(f"Unexpected error calling Claude: {type(e).__name__}: {e}")) from e
 
     if resp.stop_reason == "refusal":
         raise LLMError("The model declined to answer (safety refusal)")

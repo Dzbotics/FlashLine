@@ -13,6 +13,9 @@ PATTERNS = {
     "Google API key": re.compile(r"AIza[0-9A-Za-z_-]{35}"),
     "Private key": re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     "Service account": re.compile(r'"type"\s*:\s*"service_account"'),
+    "OpenAI-style key": re.compile(r"sk-[A-Za-z0-9]{32,}"),
+    "Slack token": re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"),
+    "Hard-coded secret": re.compile(r"""(?i)\b(api[_-]?key|secret|token|passw(or)?d)\b\s*[=:]\s*["'][A-Za-z0-9_\-/+=]{20,}["']"""),
 }
 SKIP = ("scripts/secret_scan.py", "flashline/diffcheck.py")
 

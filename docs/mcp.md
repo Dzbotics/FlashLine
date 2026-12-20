@@ -46,19 +46,18 @@ Edit `claude_desktop_config.json` (Claude Desktop > Settings > Developer > Edit 
     "flashline": {
       "command": "C:\\path\\to\\FlashLine\\.venv\\Scripts\\python.exe",
       "args": ["-m", "flashline.mcp_server", "--config", "C:\\path\\to\\FlashLine\\config\\demo.yaml"],
-      "cwd": "C:\\path\\to\\FlashLine",
-      "env": { "ANTHROPIC_API_KEY": "paste-your-key-here-optional" }
+      "cwd": "C:\\path\\to\\FlashLine"
     }
   }
 }
 ```
 
-The `env` line is optional (only for `explain_failure`). Never commit a file that contains a real key.
+No key goes in this file: store it once with `python -m flashline key set` (see the README) and the server finds it. Never commit a file that contains a real key.
 
 ## API key
 
 `explain_failure` calls Claude through the debugger agent (read-only: it explains, it never patches).
-Set `ANTHROPIC_API_KEY` in the `env` block above, or in the shell that launches the client. Without a key the tool
+The key is read from the OS credential store (`python -m flashline key set`) or the `ANTHROPIC_API_KEY` environment variable. Without a key the tool
 still works, but returns the raw failure summary and a note instead of an AI diagnosis.
 
 ## Tools

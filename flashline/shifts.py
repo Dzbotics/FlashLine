@@ -57,6 +57,8 @@ def _clean_name(name: str) -> str:
     name = " ".join(str(name or "").split())[:40]
     if not name or any(ord(c) < 32 for c in name):
         raise AuthError("Name is empty")
+    if name[0] in "=+-@":            # would be run as a formula when the CSV history is opened in Excel
+        raise AuthError("Name cannot start with = + - or @")
     return name
 
 
@@ -376,6 +378,13 @@ class ShiftManager:
                 "operators": operators, "shifts": shifts}
 
     @staticmethod
+    def _csv_safe(value) -> str:
+        """Stop a cell from being run as a spreadsheet formula (an operator named "=cmd|..." ).
+        Excel / Sheets treat a leading = + - @ (or tab / CR) as a formula, so prefix a quote."""
+        text = "" if value is None else str(value)
+        return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+    @staticmethod
     def shifts_csv(shifts: list[dict]) -> str:
         cols = ["operator", "station", "started_at", "ended_at", "end_reason", "hours", "ok", "failed",
                 "skipped", "per_hour"]
@@ -383,5 +392,5 @@ class ShiftManager:
         w = csv.writer(buf)
         w.writerow(cols)
         for s in shifts:
-            w.writerow(["" if s.get(c) is None else s[c] for c in cols])
+            w.writerow([ShiftManager._csv_safe(s.get(c)) for c in cols])
         return buf.getvalue()

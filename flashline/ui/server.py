@@ -28,22 +28,54 @@ The Station contract this file relies on (see plan.md section 7):
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from flashline.credentials import redact
 from flashline.shifts import ROLES, AuthError
 from flashline.versioning import Version
 
 # The HTML/CSS/JS live next to this file. No build step, no CDN.
 STATIC_DIR = Path(__file__).parent / "static"
 SESSION_COOKIE = "fl_session"
+
+log = logging.getLogger("flashline.ui")
+
+# Sent with every response. The dashboard has no inline scripts, no CDN and no iframes,
+# so the policy can be strict: even an injected <script> would not run.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                "img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; "
+                                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def is_loopback(host: str) -> bool:
+    """True for 127.x, ::1 and 'localhost'."""
+    host = (host or "").strip().strip("[]")
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
 
 # Max events buffered per browser. If a tab stalls we drop its oldest news
 # rather than let memory grow; the dashboard re-syncs from /api/state anyway.
@@ -125,7 +157,29 @@ def _day_range(date_from: Optional[str], date_to: Optional[str]) -> tuple[float,
 
 def create_app(station) -> FastAPI:
     """Build the FastAPI app bound to one Station instance."""
-    app = FastAPI(title="FlashLine dashboard", docs_url=None, redoc_url=None)
+    app = FastAPI(title="FlashLine dashboard", docs_url=None, redoc_url=None, openapi_url=None)
+
+    # ---- who may talk to us ------------------------------------------------------
+    # Host header check: blocks DNS-rebinding (a web page re-pointing its own name at
+    # 127.0.0.1 to read this dashboard). Only names the operator expects are served.
+    ui_cfg = (station.cfg or {}).get("ui", {}) or {}
+    allowed_hosts = list(LOOPBACK_NAMES) + [str(h) for h in (ui_cfg.get("allowed_hosts") or [])]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts + ["testserver"])
+
+    def _origin_ok(origin: Optional[str]) -> bool:
+        if not origin:                    # not a browser cross-site request (curl, our own app window)
+            return True
+        host = (urlsplit(origin).hostname or "").lower()
+        return host in {h.strip("[]").lower() for h in allowed_hosts} or host == "testserver"
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _origin_ok(request.headers.get("origin")):
+            return JSONResponse(status_code=403, content={"detail": "Cross-site request refused"})
+        response = await call_next(request)
+        for k, v in SECURITY_HEADERS.items():
+            response.headers.setdefault(k, v)
+        return response
 
     # ---- pages & static files ------------------------------------------------
     @app.get("/", include_in_schema=False)
@@ -263,11 +317,11 @@ def create_app(station) -> FastAPI:
     # Plain `def` endpoints run in a worker thread, so slow tracker I/O
     # (CSV today, Google Sheets tomorrow) never blocks the event loop.
     @app.get("/api/state")
-    def api_state():
+    def api_state(user: Optional[dict] = Depends(session)):
         return station.snapshot()
 
     @app.get("/api/robots")
-    def api_robots():
+    def api_robots(user: Optional[dict] = Depends(session)):
         tracker = station.tracker
         target = getattr(station, "target_version", None)
         robots = []
@@ -324,12 +378,13 @@ def create_app(station) -> FastAPI:
                              lambda: station.tracker.delete_robot(body.robot_number, body.mac))
 
     @app.get("/api/events")
-    def api_events(robot_number: Optional[int] = None, mac: Optional[str] = None):
+    def api_events(robot_number: Optional[int] = None, mac: Optional[str] = None,
+                   user: Optional[dict] = Depends(session)):
         """Flash history, optionally filtered to one robot."""
         return station.tracker.list_events(robot_number=robot_number, mac=mac)
 
     @app.get("/api/logs")
-    def api_logs():
+    def api_logs(user: Optional[dict] = Depends(session)):
         return station.bus.recent_logs()
 
     # ---- commands ------------------------------------------------------------
@@ -373,8 +428,8 @@ def create_app(station) -> FastAPI:
         if station.auth_required:
             raise HTTPException(status_code=400, detail="The operator is whoever is logged in")
         name = body.name.strip()
-        if not name:
-            raise HTTPException(status_code=400, detail="Operator name is empty")
+        if not name or name[0] in "=+-@" or len(name) > 40:
+            raise HTTPException(status_code=400, detail="Operator name is empty, too long, or starts with = + - @")
         station.set_operator(name)
         return {"ok": True, "operator": name}
 
@@ -388,6 +443,12 @@ def create_app(station) -> FastAPI:
         ``loop.call_soon_threadsafe``: the callback hands the event to the loop,
         which puts it on a per-client asyncio.Queue that this coroutine drains.
         """
+        if not _origin_ok(ws.headers.get("origin")):
+            await ws.close(code=1008)                     # cross-site page: refuse
+            return
+        if station.auth_required and not station.shifts.valid(ws.cookies.get(SESSION_COOKIE)):
+            await ws.close(code=1008)                     # not logged in: no live data
+            return
         await ws.accept()
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue(maxsize=WS_QUEUE_SIZE)
@@ -420,10 +481,24 @@ def create_app(station) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def unhandled(_request, exc: Exception):
-        # Keep the dashboard talking JSON even when something unexpected breaks.
-        return JSONResponse(status_code=500, content={"detail": f"{type(exc).__name__}: {exc}"})
+        # Keep the dashboard talking JSON even when something unexpected breaks. The
+        # details (file paths, internals) stay in the station log, not in the browser.
+        log.error("Unhandled error: %s", redact(f"{type(exc).__name__}: {exc}"), exc_info=exc)
+        return JSONResponse(status_code=500, content={"detail": "Internal error. See the station log."})
 
     return app
+
+
+def check_bind(cfg: dict) -> None:
+    """Refuse to expose the dashboard to the network without operator login.
+
+    The dashboard can flash robots and edit the registry. On 127.0.0.1 only this computer
+    reaches it; on any other address anybody on the network would, so login is mandatory."""
+    ui = cfg.get("ui", {}) or {}
+    host = str(ui.get("host", "127.0.0.1"))
+    if not is_loopback(host) and not (cfg.get("auth", {}) or {}).get("required"):
+        raise RuntimeError(f"ui.host is {host!r} (reachable from the network) but auth.required is false. "
+                           "Turn operator login on, or bind to 127.0.0.1.")
 
 
 def serve(station) -> None:
@@ -433,4 +508,5 @@ def serve(station) -> None:
     ui_cfg = (station.cfg or {}).get("ui", {}) or {}
     host = ui_cfg.get("host", "127.0.0.1")
     port = int(ui_cfg.get("port", 8765))
-    uvicorn.run(create_app(station), host=host, port=port, log_level="warning")
+    check_bind(station.cfg or {})
+    uvicorn.run(create_app(station), host=host, port=port, log_level="warning", server_header=False)

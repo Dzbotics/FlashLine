@@ -129,10 +129,12 @@ def run_app(cfg, no_window: bool = False) -> int:
         return 0
 
     import uvicorn
+    from .ui.server import check_bind
+    check_bind(cfg)                                          # no network exposure without login
     station = Station(cfg)
     station.start()
     server = uvicorn.Server(uvicorn.Config(create_app(station), host=ui["host"], port=int(ui["port"]),
-                                           log_level="warning"))
+                                           log_level="warning", server_header=False))
     thread = threading.Thread(target=server.run, name="dashboard", daemon=True)
     thread.start()
     deadline = time.monotonic() + 20

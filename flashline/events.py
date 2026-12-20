@@ -15,6 +15,8 @@ import time
 from collections import deque
 from typing import Callable
 
+from .credentials import redact
+
 Subscriber = Callable[[dict], None]
 
 
@@ -38,7 +40,10 @@ class EventBus:
         return _unsub
 
     def publish(self, type_: str, data: dict | None = None) -> dict:
-        event = {"type": type_, "ts": time.time(), "data": data or {}}
+        data = data or {}
+        if type_ == "log" and isinstance(data.get("msg"), str):
+            data = {**data, "msg": redact(data["msg"])}     # secrets never reach the screen or history
+        event = {"type": type_, "ts": time.time(), "data": data}
         with self._lock:
             if type_ == "log":
                 self.history.append(event)

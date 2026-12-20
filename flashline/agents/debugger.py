@@ -28,6 +28,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from .. import credentials
 from . import _llm
 from ._llm import LLMError
 
@@ -248,7 +249,7 @@ def apply_patch(patch: str, target_dir: Path) -> tuple[bool, str]:
         return False, "empty patch"
     data = (patch if patch.endswith("\n") else patch + "\n").encode("utf-8")
 
-    env = dict(os.environ)
+    env = credentials.scrubbed_env()
     # Stop git from discovering a parent repository (e.g. the FlashLine repo when
     # target_dir is runtime/evals/<case>): inside one, `git apply` would silently
     # ignore paths relative to the wrong root.
@@ -301,7 +302,8 @@ def _build_user_message(ctx: dict) -> str:
     files = ctx.get("files") or {}
     for rel, content in files.items():
         parts.append(f"=== FILE: {rel} ===\n{content}\n=== END FILE: {rel} ===")
-    return "\n\n".join(parts)
+    # Firmware often holds Wi-Fi passwords / tokens: never ship them to an outside service.
+    return credentials.redact("\n\n".join(parts))
 
 
 class DebuggerAgent:

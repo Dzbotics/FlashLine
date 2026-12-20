@@ -2,6 +2,7 @@
 
     python -m flashline app       [--config config/hardware.yaml]   desktop app window (what the icon runs)
     python -m flashline station   [--config config/demo.yaml] [--no-browser]
+    python -m flashline key set | status | delete            Claude API key (Credential Manager)
     python -m flashline operators list | add NAME [--role supervisor] | pin NAME | disable NAME | enable NAME
     python -m flashline log-robot --port COM5 [--config config/hardware.yaml]
     python -m flashline reset-demo [--config config/demo.yaml]
@@ -52,6 +53,33 @@ def cmd_app(args) -> int:
         _message_box("FlashLine", f"FlashLine could not start:\n\n{type(exc).__name__}: {exc}\n\n"
                                   f"Details: {cfg.runtime_dir / 'station.log'}")
         return 1
+
+
+def cmd_key(args) -> int:
+    """Store / check / remove the Claude API key in the OS credential store (never in a file)."""
+    import getpass
+    from . import credentials
+    if args.action == "status":
+        src = credentials.key_source()
+        key = credentials.get_api_key()
+        print(f"API key: {src}" + (f"  ({credentials.mask(key)})" if key else ""))
+        if not credentials.keyring_available():
+            print("  keyring is not installed: pip install keyring")
+        return 0 if key else 1
+    if args.action == "set":
+        value = getpass.getpass("Paste the API key (input is hidden): ").strip()
+        try:
+            credentials.set_api_key(value)
+        except (RuntimeError, ValueError) as exc:
+            print(f"Error: {exc}")
+            return 1
+        print("Stored in the OS credential store. Nothing was written to any file.")
+        if os.environ.get(credentials.ENV_VAR):
+            print("Note: ANTHROPIC_API_KEY is also set in the environment and takes priority. "
+                  "Remove it to use the stored key.")
+        return 0
+    print("Removed." if credentials.delete_api_key() else "Nothing to remove.")
+    return 0
 
 
 def cmd_operators(args) -> int:
@@ -169,9 +197,15 @@ def cmd_doctor(args) -> int:
     idf = find_idf(cfg)
     line(idf is not None, f"ESP-IDF {'found: ' + str(idf.get('idf_path')) if idf else 'not found'}",
          "optional: install ESP-IDF (VS Code ESP-IDF extension). Without it builds are simulated")
-    has_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
-    line(has_key, "ANTHROPIC_API_KEY set",
-         "optional: needed for the debugger/reviewer agents (failures escalate to a human without it)")
+    from . import credentials
+    src = credentials.key_source()
+    line(src != "none", f"API key found ({src})" if src != "none" else "API key found",
+         "optional: run  python -m flashline key set  (needed for the debugger/reviewer agents; "
+         "failures escalate to a human without it)")
+    line(credentials.keyring_available(), "OS credential store (keyring) available", "pip install keyring")
+    if src == "environment":
+        print("  [..] the key comes from an environment variable; the Credential Manager is safer "
+              "(python -m flashline key set)")
     try:
         from .flasher.esptool_flasher import EsptoolFlasher
         ports = EsptoolFlasher(cfg).list_ports()
@@ -190,6 +224,10 @@ def main(argv=None) -> int:
     p.add_argument("--config", default=DEFAULT_CONFIG)
     p.add_argument("--no-window", action="store_true", help="start the station but do not open a window")
     p.set_defaults(fn=cmd_app)
+
+    p = sub.add_parser("key", help="store / check / remove the Claude API key (OS credential store)")
+    p.add_argument("action", choices=["set", "status", "delete"])
+    p.set_defaults(fn=cmd_key)
 
     p = sub.add_parser("operators", help="manage operator accounts (login names and PINs)")
     p.add_argument("action", choices=["list", "add", "pin", "disable", "enable"])

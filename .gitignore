@@ -32,3 +32,6 @@ config/*.local.yaml
 .idea/
 .DS_Store
 Thumbs.db
+
+# Internal planning notes (kept locally, not published)
+plan.md

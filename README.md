@@ -25,7 +25,6 @@ Flow: `Detect → Identify (MAC) → Lookup → Prepare (stamp robot #) → Buil
 | Known MAC, newer firmware | Blocked: a downgrade needs an operator override |
 | Duplicate MAC / retired robot | Blocked: call a supervisor (never auto-fixed) |
 
-The full design is in [plan.md](plan.md).
 
 ---
 

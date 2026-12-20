@@ -171,3 +171,145 @@ def test_environmental_build_failure_skips_agent(station, monkeypatch):
     assert snap["state"] == "FAILED"
     assert snap["failure"]["category"] == "environmental"
     assert snap["agent"] is None
+
+
+def test_unplug_mid_flash_leaves_station_ready_for_next_board(station):
+    """Regression: pulling the board out mid-flash left the dashboard stuck on red with
+    the plug buttons disabled. The snapshot must say a new board is accepted."""
+    port = station.simulate_plug(None)
+    station._current_port = port
+    real_flash = station.flasher.flash
+
+    def flash_then_unplug(p, build, baud, log):
+        station.flasher.unplug()                   # operator yanks the cable mid-flash
+        return real_flash(p, build, baud, log)
+    station.flasher.flash = flash_then_unplug
+    station.run_board(port)
+    station._settle_after_run()
+    snap = station.snapshot()
+    assert snap["state"] == "FAILED" and snap["failure"]["reason_code"] == "BOARD_UNPLUGGED"
+    assert snap["accepting_board"] is True and snap["board_attached"] is False
+    assert snap["can_stop"] is False
+    assert station.tracker.list_reservations() == []
+    station.flasher.flash = real_flash
+    port2 = station.simulate_plug(None)            # must not raise
+    station.handle_event("connect", port2)
+    assert station.snapshot()["state"] in ("WAIT_UNPLUG", "DONE")
+
+
+def test_emergency_stop_mid_flash(station):
+    assert station.emergency_stop() is False       # idle: nothing to stop
+    port = station.simulate_plug(None)
+    station._current_port = port
+    real_flash = station.flasher.flash
+
+    def flash_and_stop(p, build, baud, log):
+        assert station.snapshot()["can_stop"] is True
+        assert station.emergency_stop() is True    # operator hits STOP while flashing
+        return real_flash(p, build, baud, log)
+    station.flasher.flash = flash_and_stop
+    snap = station.run_board(port)
+    assert snap["state"] == "FAILED"
+    assert snap["failure"]["reason_code"] == "STOPPED_BY_OPERATOR"
+    assert snap["headline"].startswith("STOPPED")
+    assert station.tracker.list_reservations() == []   # number not burned
+    station._settle_after_run()                    # board still plugged -> wait for unplug
+    assert station.snapshot()["state"] == "WAIT_UNPLUG"
+    assert station.emergency_stop() is False
+
+
+def test_emergency_stop_cancels_open_prompt(station):
+    mac = row(station, 26)["mac"]                  # downgrade -> amber prompt
+
+    def stop_when_prompted():
+        import time
+        for _ in range(200):
+            if station.snapshot().get("prompt"):
+                station.emergency_stop()
+                return
+            time.sleep(0.02)
+    threading.Thread(target=stop_when_prompted, daemon=True).start()
+    snap = run(station, mac)
+    assert snap["failure"]["reason_code"] == "STOPPED_BY_OPERATOR"
+    assert snap["prompt"] is None
+    assert row(station, 26)["firmware_version"] == "1.3.0"
+
+
+def _stuck_then_ok(station, failures):
+    """Make the simulated verify report 'stuck in download mode' `failures` times."""
+    from flashline.models import VerifyResult
+    real_verify = station.flasher.verify
+    calls = {"verify": 0, "reset": 0}
+
+    def verify(port, timeout_s, log):
+        calls["verify"] += 1
+        if calls["verify"] <= failures:
+            return VerifyResult(ok=False, reason_code="VERIFY_IN_DOWNLOAD_MODE",
+                                message="Board rebooted into download mode")
+        return real_verify(port, timeout_s, log)
+
+    def reset_to_app(port, log):
+        calls["reset"] += 1
+        return True
+
+    station.flasher.verify = verify
+    station.flasher.reset_to_app = reset_to_app
+    return calls
+
+
+def _answer_prompts(station, choice, kind="manual_reset"):
+    def answer():
+        import time
+        seen = set()
+        for _ in range(500):
+            p = station.snapshot().get("prompt")
+            if p and p["kind"] == kind and p["id"] not in seen:
+                seen.add(p["id"])
+                station.respond(p["id"], choice)
+            time.sleep(0.01)
+    threading.Thread(target=answer, daemon=True).start()
+
+
+def test_verify_auto_reset_recovers_board_stuck_in_download_mode(station):
+    calls = _stuck_then_ok(station, failures=1)
+    snap = run(station)
+    assert snap["state"] == "DONE"
+    assert calls == {"verify": 2, "reset": 1}
+
+
+def test_verify_asks_operator_to_press_reset_then_records(station):
+    calls = _stuck_then_ok(station, failures=2)      # auto reset does not help
+    _answer_prompts(station, "retry")
+    snap = run(station)
+    assert snap["state"] == "DONE"
+    assert calls["verify"] == 3
+
+
+def test_verify_operator_gives_up_fails_and_releases_number(station):
+    _stuck_then_ok(station, failures=99)
+    _answer_prompts(station, "fail")
+    snap = run(station)
+    assert snap["state"] == "FAILED"
+    assert snap["failure"]["reason_code"] == "VERIFY_IN_DOWNLOAD_MODE"
+    assert station.tracker.list_reservations() == []
+
+
+def test_finished_board_unplugged_returns_to_waiting_even_without_watcher_event(station, monkeypatch):
+    import flashline.orchestrator as orch
+    monkeypatch.setattr(orch, "UNPLUG_CONFIRM_S", 0.0)
+    port = station.simulate_plug()
+    station.run_board(port)
+    station._current_port = port
+    station._settle_after_run()
+    assert station.snapshot()["state"] == "WAIT_UNPLUG"
+
+    station._last_port_check = 0.0
+    station._check_finished_board_unplugged()      # board still plugged -> nothing happens
+    assert station.snapshot()["state"] == "WAIT_UNPLUG"
+
+    station.flasher.unplug()                       # no "remove" event is delivered
+    for _ in range(2):                             # first sighting starts the timer, second confirms
+        station._last_port_check = 0.0
+        station._check_finished_board_unplugged()
+    snap = station.snapshot()
+    assert snap["state"] == "IDLE" and snap["headline"] == "Waiting for board"

@@ -10,7 +10,7 @@
 
 mode: demo                 # demo | production  (production = stricter checks, human approval)
 station_id: STATION-01     # written into every tracker row
-operator: demo-operator    # default operator name (can be changed on the dashboard)
+operator: demo-operator    # only used when auth.required is false (see the auth: section)
 
 # -----------------------------------------------------------------------------
 # Tracker (the robot registry). Only the CSV backend ships today.
@@ -89,6 +89,7 @@ flasher:
   fallback_baud: 115200
   verify_timeout_seconds: 12
   flash_timeout_seconds: 180
+  after_flash_reset: watchdog-reset # watchdog-reset boots the app even after a manual BOOT+RESET; hard-reset = RTS only
   erase_before_flash: false
   simulated:
     fail_first_flash_attempt: false  # set true to demo the retry ladder
@@ -102,6 +103,19 @@ agents:
   max_attempts: 3
   auto_approve_patches: true       # demo only. Production always asks a human.
 
+# -----------------------------------------------------------------------------
+# Operator login + shift tracking
+#   required: true   nobody can flash until an operator signs in (name + PIN). The name goes
+#                    on every flash event, and each login is a "shift": hours worked and
+#                    boards per hour are shown in the app and in the Shifts report.
+#   The first time the app starts it asks for a supervisor account; supervisors add operators.
+# -----------------------------------------------------------------------------
+auth:
+  required: true
+  data_dir: ""                     # "" = runtime/auth (accounts + shifts.jsonl). Back this folder up.
+  idle_timeout_minutes: 30         # no clicks and no boards for this long = logged out (0 = never)
+
 ui:
+  # browser: ""                    # optional path to msedge.exe / chrome.exe for the app window
   host: 127.0.0.1
   port: 8765

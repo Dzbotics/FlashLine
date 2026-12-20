@@ -1,6 +1,8 @@
 """FlashLine command line.
 
+    python -m flashline app       [--config config/hardware.yaml]   desktop app window (what the icon runs)
     python -m flashline station   [--config config/demo.yaml] [--no-browser]
+    python -m flashline operators list | add NAME [--role supervisor] | pin NAME | disable NAME | enable NAME
     python -m flashline log-robot --port COM5 [--config config/hardware.yaml]
     python -m flashline reset-demo [--config config/demo.yaml]
     python -m flashline doctor     [--config ...]   check prerequisites
@@ -38,11 +40,62 @@ def cmd_station(args) -> int:
     return 0
 
 
+def cmd_app(args) -> int:
+    """Desktop-app mode: station + dashboard + a standalone window. Closing it ends the session."""
+    cfg = load_config(args.config)
+    from .appwindow import _message_box, run_app
+    try:
+        return run_app(cfg, no_window=args.no_window)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        _message_box("FlashLine", f"FlashLine could not start:\n\n{type(exc).__name__}: {exc}\n\n"
+                                  f"Details: {cfg.runtime_dir / 'station.log'}")
+        return 1
+
+
+def cmd_operators(args) -> int:
+    """Manage operator accounts from the command line (the dashboard can do the same)."""
+    import getpass
+    from .shifts import AuthError, OperatorStore
+    cfg = load_config(args.config)
+    store = OperatorStore(cfg.auth_dir)
+
+    def ask_pin() -> str:
+        pin = getpass.getpass("PIN (4-8 digits): ")
+        if pin != getpass.getpass("Repeat PIN: "):
+            raise AuthError("The two PINs do not match")
+        return pin
+    if args.action != "list" and not args.name:
+        print(f"Error: 'operators {args.action}' needs a NAME")
+        return 2
+    try:
+        if args.action == "list":
+            for o in store.list():
+                print(f"  {o['name']:<24}{o['role']:<12}{'active' if o['active'] else 'DISABLED'}")
+            if not store.has_any():
+                print("  (no operators yet: the first one is created on the login screen)")
+        elif args.action == "add":
+            store.add(args.name, ask_pin(), args.role)
+            print(f"Added {args.name} ({args.role})")
+        elif args.action == "pin":
+            store.set_pin(args.name, ask_pin())
+            print(f"PIN changed for {args.name}")
+        else:
+            store.set_active(args.name, args.action == "enable")
+            print(f"{args.name}: {'enabled' if args.action == 'enable' else 'disabled'}")
+    except AuthError as exc:
+        print(f"Error: {exc}")
+        return 1
+    return 0
+
+
 def cmd_log_robot(args) -> int:
     """Developer mode: run the same pipeline once on one port, print the log, exit."""
     cfg = load_config(args.config)
     from .orchestrator import Station
     station = Station(cfg, start_watcher=False)
+    station.set_operator(cfg.get("operator", "operator"))   # developer mode: no login screen
 
     def printer(ev):
         if ev["type"] == "log":
@@ -132,6 +185,18 @@ def cmd_doctor(args) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="flashline", description="ESP32 provisioning station")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("app", help="run as a desktop app: station + dashboard in its own window")
+    p.add_argument("--config", default=DEFAULT_CONFIG)
+    p.add_argument("--no-window", action="store_true", help="start the station but do not open a window")
+    p.set_defaults(fn=cmd_app)
+
+    p = sub.add_parser("operators", help="manage operator accounts (login names and PINs)")
+    p.add_argument("action", choices=["list", "add", "pin", "disable", "enable"])
+    p.add_argument("name", nargs="?", default="")
+    p.add_argument("--role", choices=["operator", "supervisor"], default="operator")
+    p.add_argument("--config", default=DEFAULT_CONFIG)
+    p.set_defaults(fn=cmd_operators)
 
     p = sub.add_parser("station", help="run the station + dashboard")
     p.add_argument("--config", default=DEFAULT_CONFIG)

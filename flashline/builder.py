@@ -164,6 +164,31 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+# Child processes (idf.py, esptool) that are running right now, so the operator's
+# emergency STOP can kill them immediately instead of waiting for their next line.
+_ACTIVE_PROCS: set = set()
+_ACTIVE_LOCK = threading.Lock()
+
+
+def track_process(proc: subprocess.Popen) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS.add(proc)
+
+
+def untrack_process(proc: subprocess.Popen) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS.discard(proc)
+
+
+def kill_active_processes() -> int:
+    """Kill every tracked child process (emergency stop). Returns how many were running."""
+    with _ACTIVE_LOCK:
+        procs = [p for p in _ACTIVE_PROCS if p.poll() is None]
+    for p in procs:
+        _kill_tree(p)
+    return len(procs)
+
+
 def _sdkconfig_target(firmware_dir: Path) -> Optional[str]:
     sdk = firmware_dir / "sdkconfig"
     if not sdk.exists():
@@ -446,6 +471,7 @@ class Builder:
         timer = threading.Timer(timeout_s, _watchdog)
         timer.daemon = True
         timer.start()
+        track_process(proc)
         try:
             assert proc.stdout is not None
             in_banner, banner_lines = False, 0  # hide the ESP-IDF activation script's welcome text
@@ -464,8 +490,12 @@ class Builder:
                 collected.append(line)
                 log(line)
             proc.wait()
+        except BaseException:
+            _kill_tree(proc)          # e.g. operator pressed STOP: never leave idf.py running
+            raise
         finally:
             timer.cancel()
+            untrack_process(proc)
         return -1 if timed_out.is_set() else proc.returncode
 
     def _build_idf(self, firmware_dir: Path, build_dir: Path, log: LogFn) -> BuildResult:

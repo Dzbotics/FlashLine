@@ -37,6 +37,11 @@ class Flasher(ABC):
             FLASHLINE version=<semver> robot=<n> mac=<AA:BB:..>
         Also detect boot loops / panics within the timeout."""
 
+    def reset_to_app(self, port: str, log: LogFn) -> bool:
+        """Try to reboot a board stuck in the ROM bootloader into its app.
+        Return True if a reset was issued. Default: not supported."""
+        return False
+
 
 def make_flasher(cfg) -> Flasher:
     kind = cfg["flasher"]["type"]

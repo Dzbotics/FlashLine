@@ -8,6 +8,13 @@ Written against esptool 5.x (hyphenated commands such as `write-flash`); esptool
 The ESP32-C3 Super Mini has no UART chip: USB goes straight into the chip's
 built-in USB-Serial-JTAG block (VID 0x303A). That port disappears and
 re-appears when the chip resets, which is why verify() retries opening it.
+
+Resetting out of download mode: if the operator put the chip into download mode
+by hand (hold BOOT, tap RESET), an RTS "hard reset" over USB-Serial-JTAG often
+drops it straight back into "waiting for download". The RTC-watchdog reset
+(esptool `--after watchdog-reset`) does a full system reset that boots the app,
+so that is the default after flashing, and reset_to_app() uses it to recover a
+board that verify() found still sitting in the ROM bootloader.
 """
 from __future__ import annotations
 
@@ -23,7 +30,7 @@ from typing import Optional
 import serial
 from serial.tools import list_ports
 
-from ..builder import _kill_tree
+from ..builder import _kill_tree, track_process, untrack_process
 from ..models import BoardInfo, BuildResult, Category, FlashLineError, VerifyResult, normalize_mac
 from .base import Flasher, LogFn, parse_identity_line
 
@@ -76,6 +83,7 @@ class EsptoolFlasher(Flasher):
         timer = threading.Timer(timeout_s, _watchdog)
         timer.daemon = True
         timer.start()
+        track_process(proc)
         lines: list[str] = []
         try:
             assert proc.stdout is not None
@@ -86,8 +94,12 @@ class EsptoolFlasher(Flasher):
                 lines.append(line)
                 log(line)
             proc.wait()
+        except BaseException:
+            _kill_tree(proc)          # e.g. operator pressed STOP: never leave esptool running
+            raise
         finally:
             timer.cancel()
+            untrack_process(proc)
         return proc.returncode, "\n".join(lines), timed_out.is_set()
 
     # --------------------------------------------------------------- identify
@@ -147,8 +159,9 @@ class EsptoolFlasher(Flasher):
         if port not in self.list_ports():
             raise FlashLineError(Category.FLASH, "BOARD_UNPLUGGED", f"{port} is not present any more.")
 
+        after = str(self.fcfg.get("after_flash_reset") or "watchdog-reset")
         args = ["--chip", self.target, "-p", port, "-b", str(baud), "--before", "default-reset",
-                "--after", "hard-reset", "write-flash", "--no-progress"]
+                "--after", after, "write-flash", "--no-progress"]
         args += self._flash_settings(build)
         if self.fcfg.get("erase_before_flash"):
             args.append("--erase-all")
@@ -177,6 +190,20 @@ class EsptoolFlasher(Flasher):
         else:
             code, msg = "FLASH_WRITE_ERROR", "esptool failed while writing flash."
         raise FlashLineError(Category.FLASH, code, msg, out)
+
+    def reset_to_app(self, port: str, log: LogFn) -> bool:
+        """Kick a board that is stuck in the ROM bootloader into the app (RTC watchdog reset).
+
+        Connects without resetting first (the chip is already in download mode) and
+        leaves with a watchdog reset. Harmless if the app is already running: esptool
+        just fails to connect.
+        """
+        log("[verify] board looks stuck in download mode, trying a watchdog reset")
+        rc, _out, timed_out = self._esptool(
+            ["--chip", self.target, "-p", port, "-b", "115200", "--before", "no-reset",
+             "--after", "watchdog-reset", "--connect-attempts", "2", "--no-stub", "read-mac"],
+            log, 25)
+        return rc == 0 and not timed_out
 
     # ----------------------------------------------------------------- verify
     @staticmethod
@@ -245,6 +272,12 @@ class EsptoolFlasher(Flasher):
                     boot_lines.append(line)
                     log(f"[serial] {line}")
                     boot_log = "\n".join(boot_lines)
+                    low_line = line.lower()
+                    if "waiting for download" in low_line or "(download" in low_line:
+                        # ROM bootloader, not our app: waiting longer will not help.
+                        return VerifyResult(ok=False, boot_log=boot_log, reason_code="VERIFY_IN_DOWNLOAD_MODE",
+                                            message="Board rebooted into download mode instead of the "
+                                                    "firmware. Press RESET on the board.")
                     ident = parse_identity_line(line)
                     if ident:
                         try:

@@ -20,24 +20,30 @@ The Station contract this file relies on (see plan.md section 7):
     station.simulate_plug(mac=None, flaky=False) -> str
     station.simulate_unplug()
     station.set_operator(name)
+    station.emergency_stop() -> bool  (False when nothing was running)
     station.target_version           firmware version the station builds
+    station.auth_required, station.shifts, station.login(), station.logout(), station.operator
+                                     operator login + shift tracking (flashline/shifts.py)
 """
 from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from flashline.shifts import ROLES, AuthError
 from flashline.versioning import Version
 
 # The HTML/CSS/JS live next to this file. No build step, no CDN.
 STATIC_DIR = Path(__file__).parent / "static"
+SESSION_COOKIE = "fl_session"
 
 # Max events buffered per browser. If a tab stalls we drop its oldest news
 # rather than let memory grow; the dashboard re-syncs from /api/state anyway.
@@ -61,6 +67,25 @@ class OperatorBody(BaseModel):
     name: str
 
 
+class LoginBody(BaseModel):
+    name: str
+    pin: str
+
+
+class NewOperatorBody(BaseModel):
+    name: str
+    pin: str
+    role: str = "operator"
+
+
+class PinBody(BaseModel):
+    pin: str
+
+
+class ActiveBody(BaseModel):
+    active: bool
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -76,6 +101,17 @@ def _is_outdated(firmware_version: Any, target_version: Any) -> bool:
         return False
 
 
+def _day_range(date_from: Optional[str], date_to: Optional[str]) -> tuple[float, float]:
+    """'YYYY-MM-DD' .. 'YYYY-MM-DD' (inclusive, LOCAL time) -> epoch seconds [start, end)."""
+    try:
+        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        start = datetime.strptime(date_from, "%Y-%m-%d") if date_from else today
+        end = (datetime.strptime(date_to, "%Y-%m-%d") if date_to else today) + timedelta(days=1)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Dates must look like 2026-12-31")
+    return start.timestamp(), end.timestamp()
+
+
 def create_app(station) -> FastAPI:
     """Build the FastAPI app bound to one Station instance."""
     app = FastAPI(title="FlashLine dashboard", docs_url=None, redoc_url=None)
@@ -88,6 +124,123 @@ def create_app(station) -> FastAPI:
                             headers={"Cache-Control": "no-cache"})
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    # ---- login -------------------------------------------------------------
+    # One station = one person at the keyboard, so there is one active session. The
+    # browser holds its token in an httpOnly cookie; every command checks it.
+    def _auth_error(exc: AuthError) -> HTTPException:
+        return HTTPException(status_code=exc.status, detail=str(exc))
+
+    def session(request: Request) -> Optional[dict]:
+        """Dependency: the logged-in operator (None when login is not required).
+        Any authenticated request also counts as activity for the idle timeout."""
+        if not station.auth_required:
+            return None
+        if not station.shifts.valid(request.cookies.get(SESSION_COOKIE)):
+            raise HTTPException(status_code=401, detail="Please log in")
+        station.shifts.touch()
+        return station.shifts.current_info()
+
+    def supervisor(user: Optional[dict] = Depends(session)) -> dict:
+        if not user or user["role"] != "supervisor":
+            raise HTTPException(status_code=403, detail="Supervisor only")
+        return user
+
+    def _set_cookie(response: Response, token: str) -> None:
+        response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict", max_age=14 * 24 * 3600)
+
+    @app.get("/api/auth/status")
+    def auth_status(request: Request):
+        info = station.shifts.current_info()
+        mine = station.auth_required and station.shifts.valid(request.cookies.get(SESSION_COOKIE))
+        return {"required": station.auth_required,
+                "setup_needed": station.auth_required and not station.shifts.store.has_any(),
+                "operators": station.shifts.store.active_names() if station.auth_required else [],
+                "logged_in": bool(mine) or not station.auth_required,
+                "operator": info["operator"] if mine else (station.operator if not station.auth_required else None),
+                "role": info["role"] if mine else None}
+
+    @app.post("/api/auth/setup")
+    def auth_setup(body: LoginBody, request: Request, response: Response):
+        """First run only: create the supervisor account. Only from this computer."""
+        if request.client and request.client.host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise HTTPException(status_code=403, detail="First-time setup must be done on the station itself")
+        try:
+            _set_cookie(response, station.setup_first_supervisor(body.name, body.pin))
+        except AuthError as exc:
+            raise _auth_error(exc)
+        return {"ok": True}
+
+    @app.post("/api/auth/login")
+    def auth_login(body: LoginBody, response: Response):
+        try:
+            _set_cookie(response, station.login(body.name, body.pin))
+        except AuthError as exc:
+            raise _auth_error(exc)
+        return {"ok": True}
+
+    @app.post("/api/auth/logout")
+    def auth_logout(response: Response, user: Optional[dict] = Depends(session)):
+        try:
+            station.logout()
+        except AuthError as exc:
+            raise _auth_error(exc)
+        response.delete_cookie(SESSION_COOKIE)
+        return {"ok": True}
+
+    @app.post("/api/auth/ping")
+    def auth_ping(user: Optional[dict] = Depends(session)):
+        """The page sends this while the operator is clicking / typing (keeps the shift alive)."""
+        return {"ok": True}
+
+    # ---- operator accounts (supervisor) -----------------------------------
+    @app.get("/api/operators")
+    def operators_list(user: dict = Depends(supervisor)):
+        return {"roles": list(ROLES), "operators": station.shifts.store.list()}
+
+    @app.post("/api/operators")
+    def operators_add(body: NewOperatorBody, user: dict = Depends(supervisor)):
+        try:
+            return station.shifts.store.add(body.name, body.pin, body.role)
+        except AuthError as exc:
+            raise _auth_error(exc)
+
+    @app.post("/api/operators/{name}/pin")
+    def operators_pin(name: str, body: PinBody, user: dict = Depends(supervisor)):
+        try:
+            station.shifts.store.set_pin(name, body.pin)
+        except AuthError as exc:
+            raise _auth_error(exc)
+        return {"ok": True}
+
+    @app.post("/api/operators/{name}/active")
+    def operators_active(name: str, body: ActiveBody, user: dict = Depends(supervisor)):
+        try:
+            station.shifts.store.set_active(name, body.active)
+        except AuthError as exc:
+            raise _auth_error(exc)
+        return {"ok": True}
+
+    # ---- shift reports ------------------------------------------------------
+    # A supervisor sees everyone; an operator only sees their own shifts.
+    def _report_scope(user: Optional[dict]) -> Optional[str]:
+        if not station.auth_required:
+            raise HTTPException(status_code=400, detail="Operator login is not enabled in this config")
+        return None if user["role"] == "supervisor" else user["operator"]
+
+    @app.get("/api/report")
+    def report(date_from: Optional[str] = None, date_to: Optional[str] = None,
+               user: Optional[dict] = Depends(session)):
+        start, end = _day_range(date_from, date_to)
+        return station.shifts.report(start, end, _report_scope(user))
+
+    @app.get("/api/report.csv")
+    def report_csv(date_from: Optional[str] = None, date_to: Optional[str] = None,
+                   user: Optional[dict] = Depends(session)):
+        start, end = _day_range(date_from, date_to)
+        rows = station.shifts.report(start, end, _report_scope(user))["shifts"]
+        return Response(station.shifts.shifts_csv(rows), media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="flashline_shifts.csv"'})
 
     # ---- read-only JSON ------------------------------------------------------
     # Plain `def` endpoints run in a worker thread, so slow tracker I/O
@@ -125,7 +278,7 @@ def create_app(station) -> FastAPI:
 
     # ---- commands ------------------------------------------------------------
     @app.post("/api/respond")
-    def api_respond(body: RespondBody):
+    def api_respond(body: RespondBody, user: Optional[dict] = Depends(session)):
         """Operator clicked a button on an amber prompt."""
         ok = station.respond(body.prompt_id, body.choice)
         if not ok:
@@ -133,13 +286,19 @@ def create_app(station) -> FastAPI:
             raise HTTPException(status_code=409, detail="No matching open prompt")
         return {"ok": True}
 
+    @app.post("/api/stop")
+    def api_stop(user: Optional[dict] = Depends(session)):
+        """Operator pressed the emergency STOP button."""
+        stopped = station.emergency_stop()
+        return {"ok": True, "stopped": stopped}
+
     def _require_simulator():
         if station.snapshot().get("flasher") != "simulated":
             raise HTTPException(status_code=400,
                                 detail="Simulator is only available with flasher.type: simulated")
 
     @app.post("/api/sim/plug")
-    def api_sim_plug(body: PlugBody):
+    def api_sim_plug(body: PlugBody, user: Optional[dict] = Depends(session)):
         _require_simulator()
         try:
             port = station.simulate_plug(mac=body.mac, flaky=body.flaky)
@@ -148,13 +307,15 @@ def create_app(station) -> FastAPI:
         return {"ok": True, "port": port}
 
     @app.post("/api/sim/unplug")
-    def api_sim_unplug():
+    def api_sim_unplug(user: Optional[dict] = Depends(session)):
         _require_simulator()
         station.simulate_unplug()
         return {"ok": True}
 
     @app.post("/api/operator")
     def api_operator(body: OperatorBody):
+        if station.auth_required:
+            raise HTTPException(status_code=400, detail="The operator is whoever is logged in")
         name = body.name.strip()
         if not name:
             raise HTTPException(status_code=400, detail="Operator name is empty")

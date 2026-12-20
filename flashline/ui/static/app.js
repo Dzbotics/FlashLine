@@ -44,7 +44,11 @@ async function api(path, options) {
   const res = await fetch(path, options);
   let body = null;
   try { body = await res.json(); } catch (_) { /* empty body */ }
-  if (!res.ok) throw new Error((body && body.detail) || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // Session ended (logged out elsewhere, idle timeout, station restarted): show the login screen.
+    if (res.status === 401 && path !== "/api/auth/login") loadAuth();
+    throw new Error((body && body.detail) || `HTTP ${res.status}`);
+  }
   return body;
 }
 function post(path, payload) {
@@ -85,6 +89,7 @@ function renderState(s) {
   const flasherBadge = $("flasher-badge");
   flasherBadge.textContent = snapshot.flasher ? (simulated ? "SIMULATED" : "USB") : "—";
   flasherBadge.className = "badge " + (snapshot.flasher ? (simulated ? "sim" : "usb") : "");
+  renderShiftBox();
   const opInput = $("operator");
   if (document.activeElement !== opInput) opInput.value = snapshot.operator || "";   // don't fight the user's typing
   $("target-version").textContent = snapshot.target_version ? "v" + String(snapshot.target_version).replace(/^v/, "") : "—";
@@ -124,6 +129,7 @@ function renderState(s) {
   renderAgent(snapshot.agent);
   show($("sim-panel"), simulated);
   updateSimControls();
+  updateStopButton();
   if (snapshot.target_version && robotData && robotData.target_version !== snapshot.target_version) loadRobots();
 }
 
@@ -258,12 +264,30 @@ function fillSimDropdown() {
 }
 
 function updateSimControls() {
-  // Plugging is only sensible while the station is idle; unplug when it says so.
+  // Plugging is allowed whenever the station accepts a new board: IDLE, or a red
+  // FAILED/BLOCKED screen whose board was already unplugged (the next board replaces it).
   const state = snapshot && snapshot.state;
-  const canPlug = !state || state === "IDLE";
+  const canPlug = !state || (snapshot.accepting_board ?? state === "IDLE");
   $("btn-plug-new").disabled = !canPlug;
   $("btn-plug-existing").disabled = !canPlug;
   $("btn-unplug").disabled = canPlug;
+}
+
+function updateStopButton() {
+  const btn = $("btn-stop");
+  btn.disabled = !(snapshot && snapshot.can_stop);
+}
+
+async function emergencyStop() {
+  const btn = $("btn-stop");
+  btn.disabled = true;     // no double clicks; re-enabled by the next state if still running
+  try {
+    const res = await post("/api/stop");
+    if (!res.stopped) appendLog({ level: "warn", msg: "STOP: nothing is running." });
+  } catch (e) {
+    appendLog({ level: "error", msg: "STOP failed: " + e.message });
+    updateStopButton();
+  }
 }
 
 async function simPlug(mac) {
@@ -291,8 +315,81 @@ function cmpVersion(a, b) {
 // ---------------------------------------------------------------------------
 async function loadRobots() {
   try { robotData = await api("/api/robots"); } catch (e) { appendLog({ level: "warn", msg: "Could not load robots: " + e.message }); return; }
+  fillFilterOptions();
   renderRobots();
   fillSimDropdown();
+}
+
+// ---------------------------------------------------------------------------
+// 7a. Filters (firmware version, batch, status, date range)
+// ---------------------------------------------------------------------------
+const FILTER_SELECTS = [
+  { id: "f-version", col: "firmware_version", all: "All versions", sort: "version" },
+  { id: "f-batch",   col: "batch",            all: "All batches" },
+  { id: "f-status",  col: "status",           all: "All statuses" },
+];
+const EMPTY_VALUE = "\u0000empty";   // option value meaning "cell is blank"
+
+/** Rebuild the dropdown options from the current robots, keeping the user's choice. */
+function fillFilterOptions() {
+  for (const f of FILTER_SELECTS) {
+    const sel = $(f.id);
+    const previous = sel.value;
+    const values = new Set();
+    let hasEmpty = false;
+    for (const r of robotData.robots) {
+      const v = String(r[f.col] ?? "").trim();
+      if (v) values.add(v); else hasEmpty = true;
+    }
+    let list = [...values];
+    if (f.sort === "version") {
+      list.sort((a, b) => { try { return cmpVersion(b, a); } catch (_) { return a.localeCompare(b); } });   // newest first
+    } else {
+      list.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    }
+    while (sel.options.length > 1) sel.remove(1);
+    for (const v of list) sel.append(el("option", { value: v }, f.sort === "version" ? "v" + v.replace(/^v/, "") : v));
+    if (hasEmpty) sel.append(el("option", { value: EMPTY_VALUE }, "(none)"));
+    // keep the previous choice if it still exists
+    sel.value = [...sel.options].some((o) => o.value === previous) ? previous : "";
+  }
+}
+
+/** Return true if robot r passes every active filter. */
+function passesFilters(r) {
+  for (const f of FILTER_SELECTS) {
+    const want = $(f.id).value;
+    if (!want) continue;
+    const have = String(r[f.col] ?? "").trim();
+    if (want === EMPTY_VALUE ? have !== "" : have !== want) return false;
+  }
+  const from = $("f-date-from").value;   // "YYYY-MM-DD" or ""
+  const to = $("f-date-to").value;
+  if (from || to) {
+    // Timestamps are ISO-8601 (UTC); compare the date part only.
+    const day = String(r[$("f-date-field").value] ?? "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+    if (from && day < from) return false;
+    if (to && day > to) return false;
+  }
+  return true;
+}
+
+function anyFilterActive() {
+  return FILTER_SELECTS.some((f) => $(f.id).value) || !!$("f-date-from").value || !!$("f-date-to").value;
+}
+
+function markActiveFilters() {
+  for (const f of FILTER_SELECTS) $(f.id).parentElement.classList.toggle("active", !!$(f.id).value);
+  const dateOn = !!$("f-date-from").value || !!$("f-date-to").value;
+  for (const id of ["f-date-field", "f-date-from", "f-date-to"]) $(id).parentElement.classList.toggle("active", dateOn);
+}
+
+function clearFilters() {
+  for (const f of FILTER_SELECTS) $(f.id).value = "";
+  $("f-date-from").value = "";
+  $("f-date-to").value = "";
+  renderRobots();
 }
 
 /** Which robot numbers / MACs does the integrity check say are broken? */
@@ -324,8 +421,11 @@ function renderRobots() {
 
   const q = $("search").value.trim().toLowerCase();
   const keys = issueKeys();
-  const rows = robotData.robots.filter((r) => !q || cols.some((c) => String(r[c] ?? "").toLowerCase().includes(q)));
-  $("robot-count").textContent = `(${rows.length}${q ? " of " + robotData.robots.length : ""}) · target v${dash(robotData.target_version)}`;
+  const rows = robotData.robots.filter((r) =>
+    (!q || cols.some((c) => String(r[c] ?? "").toLowerCase().includes(q))) && passesFilters(r));
+  const narrowed = q || anyFilterActive();
+  markActiveFilters();
+  $("robot-count").textContent = `(${rows.length}${narrowed ? " of " + robotData.robots.length : ""}) · target v${dash(robotData.target_version)}`;
 
   const body = $("robots-body");
   clear(body);
@@ -442,7 +542,11 @@ async function loadLogs() {
 let trackerTimer = null;
 
 function onEvent(ev) {
-  if (ev.type === "state") renderState(ev.data);
+  if (ev.type === "state") {
+    renderState(ev.data);
+    // Our session no longer matches who the station says is on shift (idle logout, other login).
+    if (myOperator !== null && ev.data.auth && ev.data.auth.operator !== myOperator) loadAuth();
+  }
   else if (ev.type === "log") appendLog(ev.data || {}, ev.ts);
   else if (ev.type === "tracker") {
     // several tracker events can arrive back-to-back: refresh once
@@ -469,6 +573,213 @@ function connect() {
 }
 
 // ---------------------------------------------------------------------------
+// 9. Operator login, shift box, shift report
+// ---------------------------------------------------------------------------
+let authState = null;      // last /api/auth/status
+let myOperator = null;     // who THIS browser is logged in as (null = nobody)
+let skew = 0;              // server clock minus browser clock, seconds
+
+async function loadAuth() {
+  try { authState = await api("/api/auth/status"); } catch (_) { return; }
+  myOperator = authState.required && authState.logged_in ? authState.operator : null;
+  renderLogin();
+  renderShiftBox();
+}
+
+function renderLogin() {
+  if (!authState) return;
+  const needLogin = authState.required && !authState.logged_in;
+  show($("login"), needLogin);
+  if (!needLogin) return;
+  const setup = authState.setup_needed;
+  $("login-title").textContent = setup ? "Create the supervisor account" : "Sign in to start work";
+  $("login-hint").textContent = setup
+    ? "First start on this computer. This account can add operators and see everyone's shifts."
+    : "Pick your name and enter your PIN. Your name and hours are recorded with every board you flash.";
+  show($("login-pick"), !setup);
+  show($("login-new"), setup);
+  show($("login-confirm"), setup);
+  $("login-submit").textContent = setup ? "Create account" : "Sign in";
+  const sel = $("login-name");
+  const prev = sel.value;
+  clear(sel);
+  for (const n of authState.operators || []) sel.append(el("option", { value: n }, n));
+  if (prev && (authState.operators || []).includes(prev)) sel.value = prev;
+  if (!(authState.operators || []).length && !setup)
+    showLoginError("No operators yet. Ask a supervisor to add you.");
+  $("login-pin").value = "";
+  $("login-pin2").value = "";
+  setTimeout(() => (setup ? $("login-newname") : $("login-pin")).focus(), 50);
+}
+
+function showLoginError(msg) {
+  const box = $("login-error");
+  box.textContent = msg || "";
+  show(box, !!msg);
+}
+
+$("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showLoginError("");
+  const pin = $("login-pin").value.trim();
+  try {
+    if (authState && authState.setup_needed) {
+      if (pin !== $("login-pin2").value.trim()) throw new Error("The two PINs do not match");
+      await post("/api/auth/setup", { name: $("login-newname").value, pin });
+    } else {
+      await post("/api/auth/login", { name: $("login-name").value, pin });
+    }
+  } catch (err) {
+    showLoginError(err.message);
+    $("login-pin").value = "";
+    $("login-pin").focus();
+    return;
+  }
+  await loadAuth();
+  api("/api/state").then(renderState).catch(() => {});
+  loadRobots();
+});
+
+function fmtHMS(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+/** Header: login mode shows who is on shift; no-login mode shows the old editable name. */
+function renderShiftBox() {
+  const auth = snapshot && snapshot.auth;
+  const required = auth ? auth.required : authState ? authState.required : null;
+  show($("operator-plain"), required === false);
+  const info = auth && auth.shift;
+  const mine = required && myOperator !== null && info && info.operator === myOperator;
+  show($("shift-box"), !!mine);
+  if (!mine) return;
+  skew = info.now - Date.now() / 1000;
+  $("shift-name").textContent = info.operator;
+  tickShift();
+}
+
+function tickShift() {
+  const info = snapshot && snapshot.auth && snapshot.auth.shift;
+  if (!info) return;
+  const elapsed = Date.now() / 1000 + skew - info.started_at;
+  $("shift-time").textContent = fmtHMS(elapsed);
+  $("shift-ok").textContent = info.ok;
+  $("shift-ok").title = `${info.ok} OK · ${info.failed} failed · ${info.skipped} already current`;
+  // Same rule as the server: no rate in the first 5 minutes (it would just be noise).
+  $("shift-rate").textContent = elapsed >= 300 ? (info.ok / (elapsed / 3600)).toFixed(1) : "—";
+}
+setInterval(tickShift, 1000);
+
+$("btn-logout").addEventListener("click", async () => {
+  try {
+    await post("/api/auth/logout");
+    await loadAuth();
+    api("/api/state").then(renderState).catch(() => {});
+  } catch (e) { alert(e.message); }
+});
+
+// Keep the shift alive while the operator is actually using the screen (idle timeout).
+let lastPing = 0;
+function activityPing() {
+  const now = Date.now();
+  if (myOperator === null || now - lastPing < 30000) return;
+  lastPing = now;
+  post("/api/auth/ping").catch(() => {});
+}
+for (const t of ["pointerdown", "keydown"]) document.addEventListener(t, activityPing, { passive: true });
+
+// ---- shift report -----------------------------------------------------------
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const fmtWhen = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "—");
+const fmtRate = (v) => (v === null || v === undefined ? "—" : v.toFixed(1));
+const fmtHours = (h) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`; };
+
+function applyRange() {
+  const kind = $("r-range").value;
+  const today = new Date();
+  const back = { today: 0, week: 6, month: 29 }[kind];
+  if (back !== undefined) {
+    const from = new Date(today);
+    from.setDate(from.getDate() - back);
+    $("r-from").value = ymd(from);
+    $("r-to").value = ymd(today);
+  }
+}
+
+function td(text, cls) { return el("td", { class: cls || "" }, text); }
+
+async function loadReport() {
+  const qs = new URLSearchParams({ date_from: $("r-from").value, date_to: $("r-to").value });
+  $("r-csv").href = "/api/report.csv?" + qs;
+  let rep;
+  try { rep = await api("/api/report?" + qs); } catch (e) { return; }
+  const sum = $("r-summary"), list = $("r-shifts");
+  clear(sum); clear(list);
+  if (!rep.operators.length) sum.append(el("tr", {}, el("td", { colspan: 7, class: "muted" }, "No shifts in this range.")));
+  for (const o of rep.operators)
+    sum.append(el("tr", {}, td(o.operator), td(o.shifts, "num"), td(fmtHours(o.hours), "num"), td(o.ok, "num"),
+      td(o.failed, "num"), td(o.skipped, "num"), td(fmtRate(o.per_hour), "num")));
+  for (const s of rep.shifts)
+    list.append(el("tr", {}, td(s.operator), td(fmtWhen(s.started_at)),
+      td(s.open ? "on shift now" : fmtWhen(s.ended_at) + (s.end_reason && s.end_reason !== "logout" ? ` (${s.end_reason})` : "")),
+      td(fmtHours(s.hours), "num"), td(s.ok, "num"), td(s.failed, "num"), td(s.skipped, "num"), td(fmtRate(s.per_hour), "num")));
+}
+
+async function loadTeam() {
+  const supervisor = authState && authState.role === "supervisor";
+  show($("team"), supervisor);
+  $("report-title").textContent = supervisor ? "Shifts & team" : "My shifts";
+  $("r-sum-title").textContent = supervisor ? "Output by operator" : "My output";
+  if (!supervisor) return;
+  let data;
+  try { data = await api("/api/operators"); } catch (e) { return; }
+  const body = $("team-body");
+  clear(body);
+  for (const o of data.operators) {
+    const self = o.name === myOperator;
+    body.append(el("tr", {}, td(o.name + (self ? " (you)" : "")), td(o.role), td(o.active ? "active" : "disabled"),
+      el("td", {},
+        el("button", { class: "btn small", type: "button", onclick: async () => {
+          const pin = prompt(`New PIN for ${o.name} (4 to 8 digits):`);
+          if (!pin) return;
+          try { await post(`/api/operators/${encodeURIComponent(o.name)}/pin`, { pin }); $("team-msg").textContent = `PIN changed for ${o.name}.`; }
+          catch (e) { $("team-msg").textContent = e.message; }
+        } }, "Reset PIN"), " ",
+        self ? null : el("button", { class: "btn small", type: "button", onclick: async () => {
+          try { await post(`/api/operators/${encodeURIComponent(o.name)}/active`, { active: !o.active }); }
+          catch (e) { $("team-msg").textContent = e.message; }
+          loadTeam(); loadAuth();
+        } }, o.active ? "Disable" : "Enable"))));
+  }
+}
+
+function openReport() {
+  show($("report"), true);
+  show($("report-backdrop"), true);
+  applyRange();
+  loadReport();
+  loadTeam();
+}
+function closeReport() { show($("report"), false); show($("report-backdrop"), false); }
+
+$("btn-report").addEventListener("click", openReport);
+$("report-close").addEventListener("click", closeReport);
+$("report-backdrop").addEventListener("click", closeReport);
+$("r-range").addEventListener("change", () => { applyRange(); loadReport(); });
+for (const id of ["r-from", "r-to"]) $(id).addEventListener("change", () => { $("r-range").value = "custom"; loadReport(); });
+$("team-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await post("/api/operators", { name: $("t-name").value, pin: $("t-pin").value, role: $("t-role").value });
+    $("team-msg").textContent = `Added ${$("t-name").value.trim()}.`;
+    $("t-name").value = ""; $("t-pin").value = "";
+    loadTeam(); loadAuth();
+  } catch (err) { $("team-msg").textContent = err.message; }
+});
+
+// ---------------------------------------------------------------------------
 // Wire up buttons and start
 // ---------------------------------------------------------------------------
 $("btn-plug-new").addEventListener("click", () => simPlug(null));
@@ -480,10 +791,14 @@ $("btn-plug-existing").addEventListener("click", () => {
 $("btn-unplug").addEventListener("click", async () => {
   try { await post("/api/sim/unplug"); } catch (e) { $("sim-msg").textContent = e.message; }
 });
+$("btn-stop").addEventListener("click", emergencyStop);
 $("search").addEventListener("input", renderRobots);
+for (const id of ["f-version", "f-batch", "f-status", "f-date-field", "f-date-from", "f-date-to"])
+  $(id).addEventListener("change", renderRobots);
+$("f-clear").addEventListener("click", clearFilters);
 $("drawer-close").addEventListener("click", closeDrawer);
 $("drawer-backdrop").addEventListener("click", closeDrawer);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawer(); closeReport(); } });
 
 // Operator name: save on Enter or when the field loses focus.
 async function saveOperator() {
@@ -496,4 +811,5 @@ $("operator").addEventListener("blur", saveOperator);
 
 renderState({});                                   // draw an empty idle screen immediately
 api("/api/state").then(renderState).catch(() => {});
+loadAuth();
 connect();

@@ -28,13 +28,31 @@
       <span class="meta-item"><span class="meta-label">Station</span> <span id="station-id">—</span></span>
       <span id="mode-badge" class="badge">—</span>
       <span id="flasher-badge" class="badge">—</span>
-      <label class="meta-item">
+      <!-- Login disabled in the config: a plain editable operator name (old behaviour). -->
+      <label id="operator-plain" class="meta-item">
         <span class="meta-label">Operator</span>
         <input id="operator" type="text" spellcheck="false" maxlength="40" title="Click, type a name, press Enter">
       </label>
+      <!-- Login enabled: who is on shift, for how long, and their output. Filled by app.js. -->
+      <div id="shift-box" class="shift-box hidden">
+        <span class="meta-item"><span class="meta-label">Operator</span>
+          <b id="shift-name" class="shift-name">—</b></span>
+        <span class="meta-item" title="Time since login"><span class="meta-label">On shift</span>
+          <span id="shift-time" class="mono accent">0:00:00</span></span>
+        <span class="meta-item" title="Boards flashed OK this shift"><span class="meta-label">Boards</span>
+          <span id="shift-ok" class="mono">0</span></span>
+        <span class="meta-item" title="Boards OK per hour on shift (shown after 5 minutes)"><span class="meta-label">Per hour</span>
+          <span id="shift-rate" class="mono">—</span></span>
+        <button id="btn-report" class="btn small" type="button">Shifts</button>
+        <button id="btn-logout" class="btn small" type="button">Log out</button>
+      </div>
       <span class="meta-item"><span class="meta-label">Firmware target</span>
         <span id="target-version" class="mono accent">—</span></span>
       <span id="ws-dot" class="ws-dot" title="Live connection"></span>
+      <!-- Emergency stop: aborts the current run (kills esptool / idf.py). -->
+      <button id="btn-stop" class="btn-stop" disabled title="Emergency stop: abort the current process">
+        <span class="stop-icon" aria-hidden="true"></span>STOP
+      </button>
     </div>
   </header>
 
@@ -115,6 +133,25 @@
         <h2>Robots <span id="robot-count" class="muted"></span></h2>
         <input id="search" type="search" placeholder="Search any column…" spellcheck="false">
       </div>
+      <!-- Filters: options are filled from the robot data by app.js -->
+      <div class="filters">
+        <label class="filter"><span class="meta-label">Firmware</span>
+          <select id="f-version"><option value="">All versions</option></select></label>
+        <label class="filter"><span class="meta-label">Batch</span>
+          <select id="f-batch"><option value="">All batches</option></select></label>
+        <label class="filter"><span class="meta-label">Status</span>
+          <select id="f-status"><option value="">All statuses</option></select></label>
+        <label class="filter"><span class="meta-label">Date</span>
+          <select id="f-date-field">
+            <option value="last_flashed_at">Last flashed</option>
+            <option value="first_flashed_at">First flashed</option>
+          </select></label>
+        <label class="filter"><span class="meta-label">From</span>
+          <input id="f-date-from" type="date"></label>
+        <label class="filter"><span class="meta-label">To</span>
+          <input id="f-date-to" type="date"></label>
+        <button id="f-clear" class="btn small" type="button">Clear filters</button>
+      </div>
       <div id="integrity" class="integrity hidden"></div>
       <div class="table-wrap">
         <table id="robots-table">
@@ -134,6 +171,76 @@
     </div>
     <div id="drawer-body" class="drawer-body"></div>
   </aside>
+
+  <!-- Login screen: covers the app until an operator signs in. -->
+  <div id="login" class="login hidden">
+    <form id="login-form" class="login-card" autocomplete="off">
+      <div class="brand login-brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="5" y="5" width="22" height="22" rx="5" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M17.5 8 L10 17.5 H15.5 L14 24 L22 14 H16.5 Z" fill="currentColor"/>
+        </svg>
+        <span class="wordmark">Flash<b>Line</b></span>
+      </div>
+      <h1 id="login-title">Sign in to start work</h1>
+      <p id="login-hint" class="muted small"></p>
+      <label id="login-pick" class="field"><span class="meta-label">Operator</span>
+        <select id="login-name"></select></label>
+      <label id="login-new" class="field hidden"><span class="meta-label">Your name</span>
+        <input id="login-newname" type="text" maxlength="40" spellcheck="false"></label>
+      <label class="field"><span class="meta-label" id="login-pin-label">PIN</span>
+        <input id="login-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"
+               autocomplete="off" placeholder="4 to 8 digits"></label>
+      <label id="login-confirm" class="field hidden"><span class="meta-label">Repeat PIN</span>
+        <input id="login-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off"></label>
+      <div id="login-error" class="login-error hidden" role="alert"></div>
+      <button id="login-submit" class="btn primary big" type="submit">Sign in</button>
+    </form>
+  </div>
+
+  <!-- Shift report + (supervisors) team management -->
+  <div id="report-backdrop" class="drawer-backdrop hidden"></div>
+  <section id="report" class="modal hidden" aria-label="Shift report">
+    <div class="drawer-head">
+      <h2 id="report-title">Shift report</h2>
+      <button id="report-close" class="btn small" aria-label="Close">✕</button>
+    </div>
+    <div class="filters">
+      <label class="filter"><span class="meta-label">Range</span>
+        <select id="r-range">
+          <option value="today">Today</option>
+          <option value="week">Last 7 days</option>
+          <option value="month">Last 30 days</option>
+          <option value="custom">Custom…</option>
+        </select></label>
+      <label class="filter"><span class="meta-label">From</span><input id="r-from" type="date"></label>
+      <label class="filter"><span class="meta-label">To</span><input id="r-to" type="date"></label>
+      <a id="r-csv" class="btn small" href="#" download>Download CSV</a>
+    </div>
+    <h3 id="r-sum-title" class="sub">Output by operator</h3>
+    <div class="table-wrap"><table class="plain">
+      <thead><tr><th>Operator</th><th>Shifts</th><th>Hours</th><th>Boards OK</th><th>Failed</th><th>Skipped</th><th>OK / hour</th></tr></thead>
+      <tbody id="r-summary"></tbody></table></div>
+    <h3 class="sub">Shifts</h3>
+    <p class="muted small">A shift counts for the day it started. Open shifts show the time so far.</p>
+    <div class="table-wrap"><table class="plain">
+      <thead><tr><th>Operator</th><th>Started</th><th>Ended</th><th>Hours</th><th>OK</th><th>Failed</th><th>Skipped</th><th>OK / hour</th></tr></thead>
+      <tbody id="r-shifts"></tbody></table></div>
+
+    <div id="team" class="hidden">
+      <h3 class="sub">Team</h3>
+      <div class="table-wrap"><table class="plain">
+        <thead><tr><th>Name</th><th>Role</th><th>Status</th><th></th></tr></thead>
+        <tbody id="team-body"></tbody></table></div>
+      <form id="team-form" class="team-form" autocomplete="off">
+        <input id="t-name" type="text" maxlength="40" placeholder="New operator name" spellcheck="false" required>
+        <input id="t-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" placeholder="PIN (4-8 digits)" required>
+        <select id="t-role"><option value="operator">Operator</option><option value="supervisor">Supervisor</option></select>
+        <button class="btn primary small" type="submit">Add</button>
+      </form>
+      <p id="team-msg" class="muted small"></p>
+    </div>
+  </section>
 
   <script src="/static/app.js"></script>
 </body>

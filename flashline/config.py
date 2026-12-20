@@ -47,11 +47,15 @@ DEFAULTS: dict[str, Any] = {
         "fallback_baud": 115200,
         "verify_timeout_seconds": 12,
         "flash_timeout_seconds": 180,
+        "after_flash_reset": "watchdog-reset",
         "erase_before_flash": False,
         "simulated": {"fail_first_flash_attempt": False},
     },
     "agents": {"enabled": True, "model": "claude-sonnet-5-5", "max_attempts": 3,
                "auto_approve_patches": False},
+    # Operator login + shift tracking. required=false keeps the old behaviour (one fixed
+    # operator name, no login) for scripts and tests.
+    "auth": {"required": False, "data_dir": "", "idle_timeout_minutes": 30},
     "ui": {"host": "127.0.0.1", "port": 8765},
     "runtime_dir": "runtime",
 }
@@ -84,6 +88,12 @@ class Config(dict):
         d = self.path(self.get("runtime_dir", "runtime"))
         d.mkdir(parents=True, exist_ok=True)
         return d
+
+    @property
+    def auth_dir(self) -> Path:
+        """Operator accounts + shift log. Defaults to <runtime_dir>/auth."""
+        configured = (self.get("auth") or {}).get("data_dir")
+        return self.path(configured) if configured else self.runtime_dir / "auth"
 
     @property
     def firmware_dir(self) -> Path:

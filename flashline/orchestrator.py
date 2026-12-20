@@ -35,6 +35,7 @@ from .gates import GateContext, first_failure, run_gates
 from .models import (BoardInfo, BuildResult, Category, DecisionKind, FlashLineError, GateStatus,
                      State, TrackerUnavailable, jsonable, normalize_mac)
 from .registry import decide
+from .shifts import AuthError, ShiftManager
 from .tracker import make_tracker
 from .tracker.base import Tracker
 from .versioning import read_version_file
@@ -50,6 +51,11 @@ COLORS = {
     State.FAILED: "red", State.BLOCKED: "red", State.AWAITING_OPERATOR: "amber",
 }
 
+# Verify failures that mean "the board is not running the new firmware yet" and can be
+# fixed by resetting it (as opposed to a panic, boot loop or wrong identity).
+RESETTABLE_VERIFY_CODES = {"VERIFY_TIMEOUT", "VERIFY_IN_DOWNLOAD_MODE", "VERIFY_NO_PORT"}
+MANUAL_RESET_ATTEMPTS = 3
+
 # Plain-language guidance per failure category (plan section 7, red screen).
 GUIDANCE = {
     Category.ENVIRONMENTAL: "Check the USB cable and port, then plug the board in again.",
@@ -59,6 +65,18 @@ GUIDANCE = {
     Category.INTEGRITY: "Registry conflict. Do not reuse this board. Call a supervisor.",
     Category.TRACKER: "Tracker unavailable. Result is queued; call a supervisor if this persists.",
 }
+
+STOPPED_CODE = "STOPPED_BY_OPERATOR"
+STOPPED_GUIDANCE = ("Process stopped by the operator. If it stopped while flashing, the board may be "
+                    "half-written: plug it in again to re-flash it.")
+
+# States in which no run is in progress (nothing for the STOP button to stop).
+RESTING_STATES = {State.IDLE.value, State.WAIT_UNPLUG.value, State.DONE.value, State.SKIP.value,
+                  State.FAILED.value, State.BLOCKED.value}
+# A board is sitting on the screen after its run; unplugging it returns the station to IDLE.
+FINISHED_STATES = {State.WAIT_UNPLUG.value, State.DONE.value, State.SKIP.value,
+                   State.FAILED.value, State.BLOCKED.value}
+UNPLUG_CONFIRM_S = 1.5    # port must stay missing this long before we call it "unplugged"
 
 
 def utc_iso() -> str:
@@ -143,15 +161,26 @@ class Station:
         self.builder = builder
         self.firmware_dir = cfg.firmware_dir
         self.target_version = read_version_file(cfg.path(cfg["firmware"]["version_file"]))
-        self.operator = cfg.get("operator", "operator")
+        # Operator login: when auth.required, nobody can run boards until someone logs in,
+        # and self.operator is whoever is on shift. Otherwise it is the fixed name from the config.
+        auth_cfg = cfg.get("auth") or {}
+        self.auth_required = bool(auth_cfg.get("required"))
+        self.shifts = ShiftManager(cfg.auth_dir, cfg.get("station_id", ""),
+                                   auth_cfg.get("idle_timeout_minutes", 30))
+        self.operator = "" if self.auth_required else cfg.get("operator", "operator")
+        self._waiting_port: Optional[str] = None   # board plugged in while nobody was logged in
         self.journal = Journal(cfg.runtime_dir / "journal")
         self.pending = PendingQueue(cfg.runtime_dir / "pending_tracker_writes.jsonl")
 
         self._inbox: "queue.Queue[tuple[str, str]]" = queue.Queue()
         self._lock = threading.RLock()
         self._stop = threading.Event()
+        self._abort = threading.Event()      # operator pressed the emergency STOP button
+        self._abort_by = ""
         self._prompt_answer: "queue.Queue[tuple[str, str]]" = queue.Queue()
         self._current_port: Optional[str] = None
+        self._gone_since: Optional[float] = None    # when the finished board's port first went missing
+        self._last_port_check = 0.0
         self._thread: Optional[threading.Thread] = None
         self._start_watcher = start_watcher
         self.watcher = None
@@ -184,7 +213,18 @@ class Station:
     def snapshot(self) -> dict:
         with self._lock:
             snap = json.loads(json.dumps(self._snap, default=str))
+        state = snap.get("state")
+        # Tell the dashboard what the operator can do right now.
+        snap["board_attached"] = self._current_port is not None
+        snap["accepting_board"] = state == State.IDLE.value or (
+            self._current_port is None and state in (State.FAILED.value, State.BLOCKED.value))
+        snap["can_stop"] = state not in RESTING_STATES and not self._abort.is_set()
         snap["pending_queue"] = len(self.pending)
+        info = self.shifts.current_info()
+        snap["auth"] = {"required": self.auth_required, "logged_in": info is not None,
+                        "operator": info["operator"] if info else None,
+                        "role": info["role"] if info else None, "shift": info,
+                        "idle_timeout_minutes": self.shifts.idle_timeout / 60}
         try:
             snap["integrity_issues"] = self.tracker.validate()
         except TrackerUnavailable:
@@ -202,11 +242,108 @@ class Station:
         self._prompt_answer.put((prompt_id, choice))
         return True
 
+    def emergency_stop(self) -> bool:
+        """Operator pressed STOP: abort the current run as fast as possible.
+
+        Kills any running idf.py / esptool process, cancels an open prompt and makes the
+        station thread raise STOPPED_BY_OPERATOR at its next checkpoint. The run then ends
+        on the normal red failure path (reservation released, event logged).
+        Returns False when nothing is running.
+        """
+        with self._lock:
+            state = self._snap["state"]
+            if state in RESTING_STATES or self._abort.is_set():
+                return False
+            self._abort_by = self.operator
+            self._abort.set()
+        self._log("error", f"EMERGENCY STOP pressed by {self.operator} (state {state})")
+        from .builder import kill_active_processes
+        killed = kill_active_processes()
+        if killed:
+            self._log("warn", f"Killed {killed} running tool process(es)")
+        self._update(headline="Stopping...", detail="Emergency stop requested - aborting the current step.")
+        return True
+
+    def _stop_error(self) -> FlashLineError:
+        # Stopped during/after flashing: the board may be half-written, so treat it as
+        # a flash failure (an existing robot is then marked failed_flash for re-flash).
+        flash_step = next((s for s in self._snap["steps"] if s["name"] == "Flash"), {})
+        category = Category.FLASH if flash_step.get("status") in ("running", "done") \
+            else Category.ENVIRONMENTAL
+        return FlashLineError(category, STOPPED_CODE, f"Stopped by operator {self._abort_by}".strip())
+
+    def _check_abort(self) -> None:
+        if self._abort.is_set():
+            raise self._stop_error()
+
     def set_operator(self, name: str) -> None:
+        """Fixed operator name (only used when login is not required, and by the CLI)."""
         name = (name or "").strip()[:40]
         if name:
             self.operator = name
             self._update(operator=name)
+
+    # ------------------------------------------------------- operator login
+    def _board_in_progress(self) -> bool:
+        return self._snap["state"] not in RESTING_STATES
+
+    @property
+    def busy(self) -> bool:
+        """True while a board is being built / flashed / verified."""
+        return self._board_in_progress()
+
+    def login(self, name: str, pin: str) -> str:
+        """Operator login. Returns the session token (the dashboard keeps it in a cookie)."""
+        if not self.auth_required:
+            raise AuthError("Operator login is not enabled in this config")
+        if self.shifts.current and self.shifts.current["operator"].lower() != str(name).strip().lower() \
+                and self._board_in_progress():
+            raise AuthError(f"{self.shifts.current['operator']} still has a board running. "
+                            "Wait until it finishes.", 409)
+        token, op, ended = self.shifts.login(name, pin)
+        self._started_shift(op, ended)
+        return token
+
+    def setup_first_supervisor(self, name: str, pin: str) -> str:
+        """First run: create the supervisor account and log in as them."""
+        if self.shifts.store.has_any():
+            raise AuthError("Accounts already exist. Log in instead.", 409)
+        op = self.shifts.store.add(name, pin, "supervisor")
+        token, op, ended = self.shifts.open_session(op)
+        self._started_shift(op, ended)
+        return token
+
+    def _started_shift(self, op: dict, ended: Optional[str]) -> None:
+        self.operator = op["name"]
+        self._update(operator=op["name"])
+        if ended:
+            self._log("info", f"{ended}'s shift ended (replaced by {op['name']})")
+        self._log("info", f"{op['name']} logged in")
+        # A board was plugged in while the login screen was up: start it now.
+        port, self._waiting_port = self._waiting_port, None
+        if port and port in self.flasher.list_ports():
+            self._inbox.put(("connect", port))
+
+    def logout(self, reason: str = "logout") -> bool:
+        """End the current shift. Refused while a board is being processed."""
+        if self._board_in_progress():
+            raise AuthError("A board is being processed. Wait for it to finish (or press STOP) "
+                            "before logging out.", 409)
+        name = self.shifts.logout(reason)
+        if name:
+            self._log("info", f"{name} logged out ({reason})")
+        if self.auth_required:
+            self.operator = ""
+            self._update(operator="")
+        return name is not None
+
+    def _tick_shift(self) -> None:
+        name = self.shifts.tick()
+        if name:
+            self._log("warn", f"{name} was logged out after "
+                              f"{int(self.shifts.idle_timeout / 60)} minutes without activity")
+            self.operator = ""
+            self._update(operator="")
 
     def simulate_plug(self, mac: Optional[str] = None, flaky: bool = False) -> str:
         if not self.flasher.simulated:
@@ -230,11 +367,38 @@ class Station:
     # ============================================================ main loop
     def _loop(self) -> None:
         while not self._stop.is_set():
+            self._tick_shift()
+            self._check_finished_board_unplugged()
             try:
                 kind, port = self._inbox.get(timeout=0.3)
             except queue.Empty:
                 continue
             self.handle_event(kind, port)
+
+    def _check_finished_board_unplugged(self) -> None:
+        """Backstop for the watcher's "remove" event: once a board is finished (DONE / WAIT_UNPLUG /
+        SKIP / red) and its port has been gone for a moment, go back to the waiting screen even if
+        the event never arrived (e.g. it was lost while the watcher resynced after the run)."""
+        port = self._current_port
+        if port is None or self._snap["state"] not in FINISHED_STATES:
+            self._gone_since = None
+            return
+        now = time.monotonic()
+        if now - self._last_port_check < 0.5:
+            return
+        self._last_port_check = now
+        try:
+            present = port in self.flasher.list_ports()
+        except Exception:
+            return
+        if present:
+            self._gone_since = None
+        elif self._gone_since is None:
+            self._gone_since = now
+        elif now - self._gone_since >= UNPLUG_CONFIRM_S:   # ignore a momentary USB re-enumeration
+            self._gone_since = None
+            self._log("info", f"Board on {port} removed - waiting for the next board.")
+            self._go_idle()
 
     def handle_event(self, kind: str, port: str) -> None:
         state = self._snap["state"]
@@ -248,10 +412,19 @@ class Station:
                                       "Unplug the current board first.")
                     self._update(detail="Only one board at a time - unplug the extra board.")
                 return
+            if self.auth_required and not self.shifts.current:
+                self._waiting_port = port
+                self._update(state=State.IDLE.value, color="idle", headline="Log in to start",
+                             detail="A board is plugged in. Log in and it will start automatically.")
+                return
             self._current_port = port
             self.run_board(port)
             self._settle_after_run()
         elif kind == "remove":
+            if port == self._waiting_port:
+                self._waiting_port = None
+                self._go_idle()
+                return
             if port == self._current_port and state in (State.WAIT_UNPLUG.value, State.DONE.value,
                                                          State.FAILED.value, State.BLOCKED.value,
                                                          State.SKIP.value):
@@ -306,6 +479,8 @@ class Station:
     def run_board(self, port: str) -> dict:
         """Run the full pipeline for the board on `port`. Returns the final snapshot."""
         run_id = new_run_id()
+        self._abort.clear()
+        self.shifts.touch()
         ctx = {"run_id": run_id, "reserved": False, "board": None, "robot_number": None,
                "decision": None, "from_version": None}
         with self._lock:
@@ -325,13 +500,19 @@ class Station:
             self._replay_pending()
             self._run_pipeline(port, ctx)
         except FlashLineError as err:
-            self._handle_failure(err, ctx)
+            # A tool killed by STOP fails with its own error (e.g. esptool exit code):
+            # report what really happened.
+            self._handle_failure(self._stop_error() if self._abort.is_set() else err, ctx)
         except Exception as exc:  # never crash the station thread
+            if self._abort.is_set():
+                self._handle_failure(self._stop_error(), ctx)
+                return self.snapshot()
             err = FlashLineError(Category.ENVIRONMENTAL, "INTERNAL_ERROR", f"{type(exc).__name__}: {exc}",
                                  log=traceback.format_exc())
             self._log("error", traceback.format_exc())
             self._handle_failure(err, ctx)
         finally:
+            self._abort.clear()
             self.journal.write(run_id, self._snap["state"], "run_end", {"color": self._snap["color"]})
         return self.snapshot()
 
@@ -377,6 +558,8 @@ class Station:
                          headline=f"Already current: Robot #{decision.robot_number}, v{self.target_version}",
                          detail="Nothing to do. Unplug to continue.")
             self.journal.write(run_id, "SKIP", "skip", {"robot_number": decision.robot_number})
+            self.shifts.record_run("skipped")
+            self._publish_state()
             return
 
         if decision.kind == DecisionKind.BLOCKED_DOWNGRADE:
@@ -432,7 +615,7 @@ class Station:
 
         # ---- VERIFY -------------------------------------------------------
         self._enter(State.VERIFY, "Verifying boot output", step="Verify")
-        v = self.flasher.verify(port, float(self.cfg["flasher"]["verify_timeout_seconds"]), self._runlog)
+        v = self._verify_with_reset_help(port, run_id)
         self.journal.write(run_id, "VERIFY", "verified", v)
         problems = []
         if not v.ok:
@@ -483,6 +666,41 @@ class Station:
                      headline=f"DONE: Robot #{number}, v{self.target_version}",
                      detail=("Tracker offline - result queued. " if queued else "") + "Unplug to continue.")
         self._log("info", f"[{run_id}] DONE: Robot #{number} v{self.target_version} ({board.mac})")
+        self.shifts.record_run("success")
+        self._publish_state()
+
+    # ----------------------------------------------------------------- verify
+    def _verify_with_reset_help(self, port: str, run_id: str):
+        """Verify; if the board never booted the app, reset it (automatically, then by hand).
+
+        A board put into download mode by hand (hold BOOT, tap RESET) can come back up in
+        the ROM bootloader after flashing even though the image was written fine. First try
+        a watchdog reset from software; if that does not help, ask the operator to press
+        RESET and verify again. The firmware repeats its identity line, so timing is loose.
+        """
+        timeout = float(self.cfg["flasher"]["verify_timeout_seconds"])
+        v = self.flasher.verify(port, timeout, self._runlog)
+        if v.ok or v.reason_code not in RESETTABLE_VERIFY_CODES:
+            return v
+        if self.flasher.reset_to_app(port, self._runlog):
+            self._log("info", f"[{run_id}] Board was not running the firmware; reset it, verifying again")
+            v = self.flasher.verify(port, timeout, self._runlog)
+        for attempt in range(1, MANUAL_RESET_ATTEMPTS + 1):
+            if v.ok or v.reason_code not in RESETTABLE_VERIFY_CODES:
+                return v
+            self._check_abort()
+            choice = self._ask(
+                "manual_reset", "Press RESET on the board",
+                "The firmware was written, but the board did not start it "
+                f"({v.message or v.reason_code}). Press and release the RESET (EN) button "
+                "- do NOT hold BOOT - then click 'Verify again'.",
+                [("retry", "I pressed RESET - verify again"), ("fail", "Give up (mark failed)")])
+            if choice != "retry":
+                return v
+            self._log("info", f"[{run_id}] Manual reset by {self.operator}, verifying again ({attempt})")
+            self._enter(State.VERIFY, "Verifying boot output (after manual reset)", step="Verify")
+            v = self.flasher.verify(port, timeout, self._runlog)
+        return v
 
     # ------------------------------------------------------------------ build
     def _build_and_gate(self, fw_dir: Path, diff_info, ctx, label: str = "") -> tuple:
@@ -570,6 +788,7 @@ class Station:
                 "toolchain": f"ESP-IDF ({self.builder.mode} build), target {self.cfg['firmware']['target']}",
             }
             result = agent.diagnose(context)
+            self._check_abort()
             patch = result.get("patch")
             patch_hash = hashlib.sha256(patch.encode()).hexdigest()[:16] if patch else ""
             self._update(agent={"attempt": attempt, "max": max_attempts,
@@ -670,6 +889,7 @@ class Station:
         last: Optional[FlashLineError] = None
         attempt = 0
         for action, baud in ladder:
+            self._check_abort()
             if action == "reseat":
                 choice = self._ask("reseat", "Flash failed - re-seat the board",
                                    "Unplug and re-plug the USB cable (hold BOOT while plugging in if the board "
@@ -718,13 +938,17 @@ class Station:
             except TrackerUnavailable:
                 pass
         blocked = err.category == Category.INTEGRITY
+        stopped = err.reason_code == STOPPED_CODE
+        if board is not None:
+            self.shifts.record_run("failed")
         with self._lock:
             for s in self._snap["steps"]:
                 if s["status"] == "running":
                     s["status"] = "failed"
         self._update(state=(State.BLOCKED if blocked else State.FAILED).value, color="red", prompt=None,
-                     headline=("BLOCKED: " if blocked else "FAILED: ") + err.message,
-                     detail=GUIDANCE.get(err.category, ""), failure=err.to_dict())
+                     headline=("STOPPED: " if stopped else "BLOCKED: " if blocked else "FAILED: ") + err.message,
+                     detail=STOPPED_GUIDANCE if stopped else GUIDANCE.get(err.category, ""),
+                     failure=err.to_dict())
         self.journal.write(run_id, "BLOCKED" if blocked else "FAILED", "failure", {**err.to_dict(), "log_tail": (err.log or "")[-4000:]})
         self._log("error", f"[{run_id}] {err.category.value}/{err.reason_code}: {err.message}")
 
@@ -772,6 +996,9 @@ class Station:
         deadline = time.monotonic() + timeout
         answer = choices[0][0] if kind != "approve_patch" else "reject"
         while time.monotonic() < deadline and not self._stop.is_set():
+            if self._abort.is_set():
+                self._update(prompt=None)
+                self._check_abort()
             try:
                 pid, choice = self._prompt_answer.get(timeout=0.3)
             except queue.Empty:
@@ -823,6 +1050,7 @@ class Station:
         self.bus.publish("state", self.snapshot())
 
     def _enter(self, state: State, headline: str, step: Optional[str] = None) -> None:
+        self._check_abort()
         if step:
             self._step(step, "running", publish=False)
         self._update(state=state.value, color=COLORS.get(state, "busy"), headline=headline, detail="")
@@ -847,7 +1075,9 @@ class Station:
                                  if hasattr(self, "_snap") else None})
 
     def _runlog(self, line: str) -> None:
-        """Log callback handed to the builder / flasher (raw tool output)."""
+        """Log callback handed to the builder / flasher (raw tool output).
+        Also a STOP checkpoint: raising here aborts the build / flash mid-way."""
+        self._check_abort()
         line = line.rstrip()
         if not line:
             return

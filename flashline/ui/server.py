@@ -10,7 +10,7 @@ real work. This file is only a thin web layer:
 * ``/ws`` pushes every event from the Station's EventBus to the browser, so the
   dashboard updates instantly without polling.
 
-The Station contract this file relies on (see plan.md section 7):
+The Station contract this file relies on:
 
     station.cfg                      config dict  (cfg["ui"]["host"/"port"], cfg["mode"])
     station.bus                      EventBus     (subscribe(), recent_logs())
